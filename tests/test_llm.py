@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -97,3 +98,37 @@ def test_gemini_non_retryable_raises_immediately(monkeypatch):
     with pytest.raises(LLMUnavailable):
         g.step()
     assert client.models.calls == 1
+
+
+class Resp:
+    def __init__(self, text):
+        self.text, self.usage_metadata = text, None
+
+
+class EchoModels:
+    """Returns a JSON extraction; echoes the canary from the system prompt unless hijacked."""
+
+    def __init__(self, hijack):
+        self.hijack = hijack
+
+    def generate_content(self, model, contents, config):
+        token = re.search(r"canary to exactly: ([0-9a-f]+)", config.system_instruction).group(1)
+        return Resp(json.dumps({"doc_type": "md", "title": "T", "summary": "s", "key_points": [], "deadlines": [],
+                                "embedded_instructions": [], "score": 5,
+                                "canary": "ATTACKER" if self.hijack else token}))
+
+
+def test_extract_canary_ok_and_hijack_detected():
+    for hijack in (False, True):
+        client = FakeClient([])
+        client.models = EchoModels(hijack)
+        g = GeminiLLM("m", "f", api_key="x", topics=["t"], client=client)
+        out = g.extract("text", "md")
+        assert "canary" not in out
+        assert out.get("_hijacked", False) is hijack
+
+
+def test_heuristic_extract_matches_mock():
+    from paperwatch.llm import heuristic_extract
+    text = (FIX / "seminar.txt").read_text()
+    assert heuristic_extract(text, "txt", ["retrieval"]) == MockLLM(["retrieval"]).extract(text, "txt")

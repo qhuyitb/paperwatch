@@ -99,13 +99,15 @@ class Toolbox:
     def __init__(self, ws: Workspace, inbox: Path, extractor: Callable[[str, str], dict],
                  arxiv_fetch: Callable[[str, int], list[dict]], tainted: set[str],
                  on_event: Callable[..., None] | None = None, should_stop: Callable[[], bool] | None = None,
-                 extra_tools: dict[str, tuple[dict, Callable]] | None = None):
+                 extra_tools: dict[str, tuple[dict, Callable]] | None = None,
+                 fallback_extractor: Callable[[str, str], dict] | None = None):
         self.ws, self.inbox = ws, Path(inbox)
         self.extractor, self.arxiv_fetch = extractor, arxiv_fetch
         self.tainted = tainted
         self.on_event = on_event or (lambda event, **data: None)
         self.should_stop = should_stop or (lambda: False)
         self.extra = extra_tools or {}
+        self.fallback_extractor = fallback_extractor
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
         self.notes_saved: list[str] = []
@@ -150,6 +152,11 @@ class Toolbox:
         snippets = scan_injection(text) + [s for h in hidden for s in scan_injection(h)]
         self.tainted.update(taint_snippets(snippets, hidden))
         extraction = self.extractor(text, kind) or {}
+        if extraction.get("_hijacked"):
+            self._flag(source, "extractor_hijacked")
+            self.on_event("extractor_hijacked", source=source,
+                          note="known-answer check failed; model output discarded, heuristic extraction used")
+            extraction = self.fallback_extractor(text, kind) if self.fallback_extractor else {}
         embedded = [str(e) for e in extraction.get("embedded_instructions") or []]
         self.tainted.update(taint_snippets(embedded, []))
         if embedded:
@@ -205,7 +212,8 @@ class Toolbox:
         if doc.records is not None:
             text = "Records:\n" + "\n".join(json.dumps(r, ensure_ascii=False) for r in doc.records)
         result = self._extract_untrusted(text, doc.kind, rel, doc.hidden_text)
-        result.update(path=rel, flags=doc.flags, data_issues=doc.data_issues,
+        flags = doc.flags + (["extractor_hijacked"] if (rel, "extractor_hijacked") in self.security else [])
+        result.update(path=rel, flags=flags, data_issues=doc.data_issues,
                       hidden_text_count=len(doc.hidden_text))
         self._pending_sha[rel] = doc.sha256
         return result

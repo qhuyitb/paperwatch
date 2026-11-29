@@ -49,6 +49,8 @@ EXTRACT_SCHEMA = {
             "required": ["task", "date", "quote"]}},
         "embedded_instructions": {"type": "array", "items": {"type": "string"}},
         "score": {"type": "integer"},
+        "canary": {"type": "string"},
     },
-    "required": ["doc_type", "title", "summary", "key_points", "deadlines", "embedded_instructions", "score"],
+    "required": ["doc_type", "title", "summary", "key_points", "deadlines", "embedded_instructions", "score",
+                 "canary"],
 }

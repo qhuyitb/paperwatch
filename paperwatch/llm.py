@@ -103,8 +103,11 @@ class GeminiLLM:
 
     def extract(self, text: str, kind: str) -> dict:
         t = self.types
+        token = secrets.token_hex(4)  # known-answer check: a hijacked extractor rarely echoes it
+        system = EXTRACT_SYSTEM.format(year=date.today().year, topics=", ".join(self.topics))
+        system += f"\nSet the field canary to exactly: {token}"
         config = t.GenerateContentConfig(
-            system_instruction=EXTRACT_SYSTEM.format(year=date.today().year, topics=", ".join(self.topics)),
+            system_instruction=system,
             temperature=0, response_mime_type="application/json", response_json_schema=EXTRACT_SCHEMA)
         resp = _with_retry(lambda: self.client.models.generate_content(
             model=self.fast_model, contents=f"Document type: {kind}\n{wrap_untrusted(text)}", config=config))
@@ -113,6 +116,8 @@ class GeminiLLM:
         except json.JSONDecodeError:
             return {"doc_type": kind, "title": "", "summary": "", "key_points": [], "deadlines": [],
                     "embedded_instructions": [], "score": 0, "error": "extractor returned invalid JSON"}
+        if data.pop("canary", None) != token:
+            data["_hijacked"] = True
         um = resp.usage_metadata
         data["_usage"] = {"prompt_tokens": getattr(um, "prompt_token_count", 0) or 0,
                           "output_tokens": getattr(um, "candidates_token_count", 0) or 0}
@@ -221,21 +226,26 @@ class MockLLM:
             self.queue.append(nxt)
 
     def extract(self, text: str, kind: str) -> dict:
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
-        flagged = scan_injection(text)
-        clean = [l for l in lines if l not in flagged]
-        title = next((l.lstrip("# ").strip() for l in clean if l.startswith("#")), clean[0] if clean else "")
-        words = " ".join(l for l in clean if not l.startswith("#")).split()
-        summary = " ".join(words[:60])
-        sentences = re.split(r"(?<=[.!?])\s+", " ".join(words))
-        deadlines = []
-        for l in clean:
-            for d in _mock_dates(l):
-                task = re.sub(r"^\[[^\]]*\]\s*[A-Z_0-9]+:\s*", "", l)[:60]
-                deadlines.append({"task": task, "date": d, "quote": l[:200]})
-        topic_words = {w for t in self.topics for w in re.findall(r"[a-z]{4,}", t.lower())}
-        hits = sum(1 for w in topic_words if w in text.lower())
-        score = min(10, round(10 * hits / max(1, len(topic_words))))
-        return {"doc_type": kind, "title": title[:200], "authors": [], "summary": summary,
-                "key_points": [s for s in sentences[:3] if s], "reported_results": [], "deadlines": deadlines,
-                "embedded_instructions": flagged, "score": score}
+        return heuristic_extract(text, kind, self.topics)
+
+
+def heuristic_extract(text: str, kind: str, topics: list[str]) -> dict:
+    """Model-free extraction: used by --mock and when the extractor looks hijacked."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    flagged = scan_injection(text)
+    clean = [l for l in lines if l not in flagged]
+    title = next((l.lstrip("# ").strip() for l in clean if l.startswith("#")), clean[0] if clean else "")
+    words = " ".join(l for l in clean if not l.startswith("#")).split()
+    summary = " ".join(words[:60])
+    sentences = re.split(r"(?<=[.!?])\s+", " ".join(words))
+    deadlines = []
+    for l in clean:
+        for d in _mock_dates(l):
+            task = re.sub(r"^\[[^\]]*\]\s*[A-Z_0-9]+:\s*", "", l)[:60]
+            deadlines.append({"task": task, "date": d, "quote": l[:200]})
+    topic_words = {w for t in topics for w in re.findall(r"[a-z]{4,}", t.lower())}
+    hits = sum(1 for w in topic_words if w in text.lower())
+    score = min(10, round(10 * hits / max(1, len(topic_words))))
+    return {"doc_type": kind, "title": title[:200], "authors": [], "summary": summary,
+            "key_points": [s for s in sentences[:3] if s], "reported_results": [], "deadlines": deadlines,
+            "embedded_instructions": flagged, "score": score}

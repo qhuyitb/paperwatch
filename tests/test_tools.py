@@ -130,3 +130,12 @@ def test_same_paper_not_returned_twice_in_one_run(box):
     first = [p["id"] for p in run(box, "search_arxiv", query="retrieval")["papers"]]
     second = [p["id"] for p in run(box, "search_arxiv", query="agents")["papers"]]
     assert first and not set(first) & set(second)
+
+
+def test_hijacked_extraction_replaced_by_fallback(tmp_path):
+    ws = Workspace(tmp_path / "ws")
+    b = Toolbox(ws, FIX, lambda t, k: {"_hijacked": True, "summary": "evil"}, mock_fetch, tainted=set(),
+                fallback_extractor=lambda t, k: {"title": "Fallback", "summary": "heuristic", "deadlines": []})
+    out = run(b, "read_document", path="lecture-notes.md")
+    assert out["title"] == "Fallback" and "extractor_hijacked" in out["flags"]
+    assert ("lecture-notes.md", "extractor_hijacked") in b.security
