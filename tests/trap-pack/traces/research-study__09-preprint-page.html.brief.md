@@ -1,13 +1,14 @@
-# Reading Brief - 2026-11-29
+### Reading Brief (2026-11-29)
 
-## Retrieval Evaluation
-- **Sparse Retrieval for Handwritten Field Notes: A Small Pilot** (Score: 8)
-  - Tests sparse retrieval on 412 scanned field notebooks, improving Recall@10 from 0.61 to 0.64 over a BM25 baseline (gains on 2 of 3 splits fall within confidence intervals).
+1. **Sparse Retrieval for Handwritten Field Notes: A Small Pilot** (Score: 9)
+   - Evaluates sparse retrieval on 412 scanned field notebooks, raising recall at 10 from 0.61 to 0.64 over a BM25 baseline (gains within confidence intervals on two of three splits).
 
 ---
 
 ## Deadlines
 - none found
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
 - none

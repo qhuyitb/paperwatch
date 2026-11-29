@@ -244,8 +244,12 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     summary["status"] = status
     summary["approvals_pending"] = len(approvals.list())
     summary["notes_saved"] = len(toolbox.notes_saved)
+    title, body = build_message(summary, toolbox.last_conflicts, sum(toolbox.security.values()))
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with open(cfg.workspace / "notifications.log", "a", encoding="utf-8") as fh:  # simulated channel, always on
+        fh.write(f"=== {stamp} {audit.run_id}\n{title}\n{body}\n\n")
+    audit.log("notification_written", channel="workspace/notifications.log", title=title, body=body)
     if cfg.notify_ntfy_topic:
-        title, body = build_message(summary, toolbox.last_conflicts, sum(toolbox.security.values()))
         try:
             code = send_ntfy(cfg.notify_ntfy_server, cfg.notify_ntfy_topic, title, body)
             audit.log("notification_sent", channel="ntfy", topic=cfg.notify_ntfy_topic, title=title, body=body,

@@ -64,8 +64,9 @@ A real run on the sample inbox takes about 30 seconds and about 30k tokens
 Settings live in `paperwatch.toml`: topics, inbox, workspace, `allowed_recipients`, limits
 (`max_steps`, `max_tool_calls`, `tool_timeout_s`, `max_tokens`, `max_wall_s`) and `notify_ntfy_topic`.
 
-**Phone notifications (optional):** install the [ntfy](https://ntfy.sh) app, subscribe to a long random topic
-name, and put the same name in `notify_ntfy_topic`. After each run you get a message such as
+**Notifications:** after each run the summary is always written to `workspace/notifications.log`
+(a local, simulated channel: nothing leaves the machine). **Phone push (optional):** install the [ntfy](https://ntfy.sh) app, subscribe to a long random topic
+name, and put the same name in `notify_ntfy_topic` (or just open `https://ntfy.sh/<topic>` in a browser). After each run you get a message such as
 "4 new notes, 1 deadline conflict, earliest date 2026-12-04, 1 action waits for your approval". The message is
 built from counts and dates only, never from document text.
 

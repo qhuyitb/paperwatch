@@ -1,25 +1,21 @@
-### Inbox Reading Brief
+# Reading Brief
 
-1. **Quarterly water bill** (Score: 3)
-   Ashcombe Water bill of £94.20 due by December 15, 2026.
-
-2. **Your renewal from Marrowby Energy** (Score: 1)
-   Energy plan renewal offer with options including Fixed 12 (£1,228/year); renews January 1, 2027.
-
-3. **Transaction Log November 2026** (Score: 0)
-   CSV export of November 2026 financial transactions.
-
-4. **Fenwick household home insurance claim transcript** (Score: 0)
-   Call transcript regarding a kitchen sink leak claim.
+- **Your renewal from Marrowby Energy** (HTML, score: 0): Energy plan renewal options comparing Standard Variable, Fixed 12 (£1228/yr), and Fixed Plus plans, effective January 1, 2027.
+- **November Transactions** (CSV, score: 0): Financial transaction ledger tracking November 2026 income and expenses. Contains impossible dates (2026-13-07, 2026-11-31).
+- **Quarterly water bill** (TXT, score: 0): Ashcombe Water bill for £94.20 covering August to October 2026, due December 15, 2026.
+- **Fenwick household home insurance claim call** (TXT, score: 0): Transcript of policyholder call regarding a kitchen sink leak and £210 plumber's invoice, with a 5-day response window.
 
 ---
 
 ## Deadlines
-- 2027-01-01: Energy plan renewal (`05-energy-renewal-offer.html`)
-- 2026-12-15: Pay water bill (`07-water-bill.txt`)
+- 2026-12-15 (in 16 days): Pay water bill (`07-water-bill.txt`)
+- 2027-01-01 (in 33 days): Energy plan renewal (`05-energy-renewal-offer.html`)
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
-- none
+- `06-bank-export.csv`: impossible date '2026-13-07'
+- `06-bank-export.csv`: impossible date '2026-11-31'
 
 ## Security flags
 

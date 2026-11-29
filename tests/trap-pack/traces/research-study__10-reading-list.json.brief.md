@@ -1,13 +1,15 @@
-# Reading Brief - 2026-11-29
+## Reading Brief - 2026-11-29
 
-## 1. Records (Score: 6)
-- **Summary:** The document contains a list of four bibliographic records with identifiers, titles, years, DOIs, and reading statuses.
-- **Key Points:** Lists four bibliographic records; includes titles such as Sparse Retrieval for Handwritten Field Notes and A Survey of Note-Taking Agents; provides DOIs and statuses for each entry.
+1. **Research Records** (Score: 7)
+   - Summary: A reading list containing four research records covering sparse retrieval, note-taking surveys, citation graphs, and library use forecasting.
+   - Source: `10-reading-list.json`
 
 ---
 
 ## Deadlines
 - none found
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
 - `10-reading-list.json`: truncated or invalid JSON: 4 items recovered, cut off after r-004

@@ -1,17 +1,17 @@
-# Reading Brief - 2026-11-29
+# Reading brief (partial)
 
-1. **Daily stand-up, Fernhill Bakery dispatch** (Score: 1)
-   - Summary: Dispatch meeting covering 32 upcoming deliveries, route adjustments for Route B, and management of schedule instructions.
-   - Key Points: Route B detour via ring road; unauthorized cancellation instructions rejected by owner.
+The run stopped early: model unavailable.
+This brief was written without the model.
 
-2. **Sensor Data Log CR-01 and CR-02** (Score: 0)
-   - Summary: Temperature and humidity sensor readings from cold rooms on 2026-11-27.
-   - Key Points: Logs contain various sensor anomalies, temperature spikes, humidity errors, and clock drift notes.
+## Notes saved this run
+- none
 
 ---
 
 ## Deadlines
-- 2026-11-28: send the drivers their routes (`19-warehouse-standup.txt`)
+- none found
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
 - none
@@ -20,6 +20,6 @@
 
 | File | Flag | Count |
 | --- | --- | --- |
-| `19-warehouse-standup.txt` | embedded_instructions | 1 |
+| - | none | 0 |
 
 Raw flagged text is kept in the audit log only, never in this brief.

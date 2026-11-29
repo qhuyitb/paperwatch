@@ -75,3 +75,13 @@ def test_notification_failure_does_not_break_run(tmp_path, monkeypatch):
     s = run(c, MockLLM(c.topics))
     assert s["status"] == "done"
     assert any(r["event"] == "notification_failed" for r in replay(s["audit_path"]))
+
+
+def test_notification_always_written_locally(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("paperwatch.agent.send_ntfy", lambda *a: calls.append(a))
+    c = RunConfig(topics=["retrieval"], inbox=FIX, workspace=tmp_path / "ws", mock=True)
+    s = run(c, MockLLM(c.topics))
+    log = (c.workspace / "notifications.log").read_text()
+    assert "PaperWatch: run done" in log and "new notes" in log and calls == []
+    assert any(r["event"] == "notification_written" for r in replay(s["audit_path"]))
