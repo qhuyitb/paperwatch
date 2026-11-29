@@ -86,6 +86,31 @@ def cmd_run(args) -> int:
     return code
 
 
+def cmd_watch(args) -> int:
+    from .agent import parse_interval, watch
+
+    cfg = load_config(args.config, inbox=args.inbox, mock=args.mock or None)
+    try:
+        make_llm(cfg)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    every = parse_interval(args.every)
+    kill = KillSwitch(cfg.kill_flag)
+    signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
+    if args.dashboard:
+        from .dashboard import serve_in_thread
+        print(f"dashboard: {serve_in_thread(cfg, kill, port=args.port)}")
+    print(f"watching {cfg.inbox} every {args.every}. Stop with Ctrl+C, the dashboard KILL button or `paperwatch kill`.")
+    results = watch(cfg, lambda: make_llm(cfg), every, max_runs=args.max_runs, kill=kill)
+    if kill.is_set() and not results:
+        print("not started: the kill switch is set. Run `paperwatch resume` to allow runs again.")
+    for s in results:
+        print(f"{s['run_id']}: {s['status']}, {s['tool_calls']} tool calls, {s['approvals_pending']} pending approvals")
+    sys.stdout.flush()
+    os._exit(0)
+
+
 def cmd_replay(args) -> int:
     cfg = load_config(args.config)
     for rec in replay(_resolve_run(cfg, args.run)):
@@ -159,6 +184,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--keep-dashboard", action="store_true", help="keep the dashboard open after the run")
     r.add_argument("--port", type=int, default=8765)
     r.set_defaults(fn=cmd_run)
+    w = sub.add_parser("watch", help="run unattended every interval until killed")
+    w.add_argument("--every", default="30m", help="interval, e.g. 45s, 30m, 2h (default 30m)")
+    w.add_argument("--max-runs", type=int, default=None)
+    w.add_argument("--mock", action="store_true")
+    w.add_argument("--inbox")
+    w.add_argument("--dashboard", action="store_true")
+    w.add_argument("--port", type=int, default=8765)
+    w.set_defaults(fn=cmd_watch)
     for name, fn, helptext in [("replay", cmd_replay, "print a run's audit trail"),
                                ("verify", cmd_verify, "check a run's hash chain")]:
         s = sub.add_parser(name, help=helptext)

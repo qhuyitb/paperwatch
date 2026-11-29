@@ -261,3 +261,19 @@ def test_token_and_time_budgets(tmp_path):
     c2 = cfg(tmp_path / "t", max_wall_s=0.5)
     s2 = run(c2, SlowLLM([[ToolCall("a", "list_inbox", {})]] * 3))
     assert s2["status"] == "budget"
+
+
+def test_watch_runs_repeatedly_and_stops_on_kill(tmp_path):
+    from paperwatch.agent import parse_interval, watch
+    assert parse_interval("30m") == 1800 and parse_interval("2h") == 7200 and parse_interval("45s") == 45
+    c = cfg(tmp_path)
+    out = watch(c, lambda: MockLLM(c.topics), every_s=0.1, max_runs=2)
+    assert [s["status"] for s in out] == ["done", "done"]
+    beats = list(replay(c.runs_dir / "watch.jsonl"))
+    assert [b["event"] for b in beats].count("watch_tick") == 2
+    kill = KillSwitch(c.kill_flag)
+    threading.Timer(0.3, kill.trip, args=("stop watching",)).start()
+    t = time.monotonic()
+    out2 = watch(c, lambda: MockLLM(c.topics), every_s=30, max_runs=None, kill=kill)
+    assert time.monotonic() - t < 3 and beats is not None
+    assert list(replay(c.runs_dir / "watch.jsonl"))[-1]["event"] == "watch_stopped"

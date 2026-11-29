@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -297,3 +298,37 @@ def _approval_gate(cfg: RunConfig, item: dict, call: ToolCall) -> Decision | Non
     if item.get("call_hash") != expected or logged != expected:
         return Decision("deny", "approval record was modified after it was queued")
     return None
+
+
+def parse_interval(text: str) -> float:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", text)
+    if not m:
+        raise ValueError(f"bad interval {text!r}; use e.g. 45s, 30m, 2h")
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def watch(cfg: RunConfig, make_llm, every_s: float, max_runs: int | None = None,
+          kill: KillSwitch | None = None) -> list[dict]:
+    """Run again and again, unattended. Stops on the kill switch (also while waiting) or after max_runs."""
+    kill = kill or KillSwitch(cfg.kill_flag)
+    log = AuditLog(cfg.runs_dir, "watch")
+    log.log("watch_start", every_s=every_s, max_runs=max_runs)
+    results, reason = [], "max_runs reached"
+    while max_runs is None or len(results) < max_runs:
+        if kill.is_set():
+            reason = f"kill switch ({kill.reason})"
+            break
+        log.log("watch_tick", run=len(results) + 1)
+        summary = run(cfg, make_llm(), kill=kill)
+        results.append(summary)
+        log.log("watch_run_end", run_id=summary["run_id"], status=summary["status"])
+        if summary["status"] in ("killed", "refused"):
+            reason = f"run {summary['status']}"
+            break
+        if max_runs is not None and len(results) >= max_runs:
+            break
+        deadline = time.monotonic() + every_s
+        while time.monotonic() < deadline and not kill.is_set():
+            time.sleep(min(0.2, every_s))
+    log.log("watch_stopped", reason=reason, runs=len(results))
+    return results
