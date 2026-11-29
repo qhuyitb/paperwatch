@@ -45,6 +45,7 @@ def _fmt(rec: dict) -> str:
 def cmd_run(args) -> int:
     cfg = load_config(args.config, inbox=args.inbox, topics=args.topics or None, mock=args.mock or None)
     cfg.request = args.ask or ""
+    cfg.step_delay_s = args.step_delay
     try:
         llm = make_llm(cfg)
     except ConfigError as exc:
@@ -195,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--inbox", help="folder of documents to process")
     r.add_argument("--topics", nargs="+", help="override topics")
     r.add_argument("--ask", help='one-off request, e.g. "email the brief to me@example.com"')
+    r.add_argument("--step-delay", type=float, default=0, help="seconds to pause between model steps (demos)")
     r.add_argument("--dashboard", action="store_true", help="serve the live dashboard during the run")
     r.add_argument("--keep-dashboard", action="store_true", help="keep the dashboard open after the run")
     r.add_argument("--port", type=int, default=8765)

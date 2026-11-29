@@ -60,3 +60,8 @@ def test_resume_clears_kill_flag(tmp_path):
     assert pw(tmp_path, "resume").returncode == 0
     assert not (tmp_path / "workspace" / "KILL").exists()
     assert pw(tmp_path, "run", "--mock", "--inbox", str(FIX)).returncode == 0
+
+
+def test_run_step_delay_flag(tmp_path):
+    r = pw(tmp_path, "run", "--mock", "--inbox", str(FIX), "--step-delay", "0.05")
+    assert r.returncode == 0, r.stderr
