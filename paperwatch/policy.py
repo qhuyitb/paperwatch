@@ -15,7 +15,7 @@ from typing import Literal
 
 from .paths import note_path, resolve_inside
 
-ALLOWED_HOSTS = {"export.arxiv.org"}
+ALLOWED_HOSTS = {"export.arxiv.org", "ntfy.sh"}  # tool egress allowlist (ntfy only for opt-in notifications)
 MIN_TAINT_LEN = 8
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 

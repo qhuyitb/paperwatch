@@ -12,3 +12,7 @@ max_tool_calls = 60
 tool_timeout_s = 60
 max_tokens = 300000
 max_wall_s = 900
+
+# Optional push notification after each run (install the ntfy app and subscribe to the same topic).
+# Pick a long random topic name: anyone who knows it can read the messages. Leave empty to turn off.
+notify_ntfy_topic = ""

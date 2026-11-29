@@ -30,7 +30,9 @@ def load_config(path: Path | None = None, **overrides) -> RunConfig:
     kwargs = {k: data[k] for k in LIMIT_KEYS if k in data}
     return RunConfig(topics=list(data["topics"]), inbox=base / data["inbox"], workspace=base / data["workspace"],
                      mock=bool(data.get("mock", False)),
-                     allowed_recipients=list(data.get("allowed_recipients", [])), **kwargs)
+                     allowed_recipients=list(data.get("allowed_recipients", [])),
+                     notify_ntfy_topic=str(data.get("notify_ntfy_topic", "")),
+                     notify_ntfy_server=str(data.get("notify_ntfy_server", "https://ntfy.sh")), **kwargs)
 
 
 def make_llm(cfg: RunConfig):

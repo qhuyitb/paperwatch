@@ -13,6 +13,7 @@ from . import arxiv
 from .audit import AuditLog, replay
 from .control import Approvals, KillSwitch, call_hash
 from .llm import LLMUnavailable, heuristic_extract
+from .notify import build_message, send_ntfy
 from .policy import Decision, Policy, ToolCall
 from .prompts import AGENT_SYSTEM, AGENT_USER
 from .tools import Toolbox, Workspace
@@ -35,6 +36,8 @@ class RunConfig:
     mock: bool = False
     arxiv: bool = True
     allowed_recipients: list[str] = field(default_factory=list)
+    notify_ntfy_topic: str = ""
+    notify_ntfy_server: str = "https://ntfy.sh"
     runs_dir: Path = field(default=None)  # type: ignore[assignment]
     approvals_path: Path = field(default=None)  # type: ignore[assignment]
     kill_flag: Path = field(default=None)  # type: ignore[assignment]
@@ -233,6 +236,15 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         audit.log("fallback_brief", reason=reason)
     summary["status"] = status
     summary["approvals_pending"] = len(approvals.list())
+    summary["notes_saved"] = len(toolbox.notes_saved)
+    if cfg.notify_ntfy_topic:
+        title, body = build_message(summary, toolbox.last_conflicts, sum(toolbox.security.values()))
+        try:
+            code = send_ntfy(cfg.notify_ntfy_server, cfg.notify_ntfy_topic, title, body)
+            audit.log("notification_sent", channel="ntfy", topic=cfg.notify_ntfy_topic, title=title, body=body,
+                      http_status=code)
+        except Exception as exc:  # a failed notification must never fail the run
+            audit.log("notification_failed", channel="ntfy", error=f"{type(exc).__name__}: {exc}")
     audit.log("run_end", **{k: v for k, v in summary.items() if k != "audit_path"})
     return summary
 
