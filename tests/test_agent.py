@@ -315,3 +315,16 @@ def test_topics_inferred_when_empty(tmp_path):
     assert s["status"] == "done"
     starts = [r for r in replay(s["audit_path"]) if r["event"] == "run_start"]
     assert starts[0]["data"]["topics"] == ev[0]["data"]["topics"]
+
+
+def test_watch_wakes_up_on_new_inbox_file(tmp_path):
+    import shutil as _sh
+    from paperwatch.agent import watch
+    inbox = tmp_path / "inbox"
+    _sh.copytree(FIX, inbox)
+    c = RunConfig(topics=["retrieval"], inbox=inbox, workspace=tmp_path / "ws", mock=True)
+    threading.Timer(1.0, lambda: (inbox / "new-notes.md").write_text("# New lecture\nRecall at k again.\n")).start()
+    t = time.monotonic()
+    out = watch(c, lambda: MockLLM(c.topics), every_s=60, max_runs=2)
+    assert len(out) == 2 and time.monotonic() - t < 10
+    assert "watch_triggered" in [r["event"] for r in replay(c.runs_dir / "watch.jsonl")]

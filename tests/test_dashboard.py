@@ -79,3 +79,10 @@ def test_verify_badge_and_resume(setup):
     assert client.get("/api/status").json()["kill_set"] is True
     assert client.post("/api/resume").json()["cleared"] is True
     assert not kill.is_set() and not cfg.kill_flag.exists()
+
+
+def test_brief_panel_present(setup):
+    cfg, _, client, _ = setup
+    assert 'id="brief"' in client.get("/").text
+    run(cfg, MockLLM(cfg.topics))
+    assert "CONFLICT" in client.get("/api/brief").json()["markdown"]

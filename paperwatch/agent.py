@@ -352,6 +352,7 @@ def watch(cfg: RunConfig, make_llm, every_s: float, max_runs: int | None = None,
             reason = f"kill switch ({kill.reason})"
             break
         log.log("watch_tick", run=len(results) + 1)
+        before = _inbox_snapshot(cfg.inbox)  # taken before the run: files added during it count as new
         summary = run(cfg, make_llm(), kill=kill)
         results.append(summary)
         log.log("watch_run_end", run_id=summary["run_id"], status=summary["status"])
@@ -361,8 +362,16 @@ def watch(cfg: RunConfig, make_llm, every_s: float, max_runs: int | None = None,
         if max_runs is not None and len(results) >= max_runs:
             break
         deadline = time.monotonic() + every_s
+        next_scan = 0.0
         while time.monotonic() < deadline and not kill.is_set():
             time.sleep(min(0.2, every_s))
+            if time.monotonic() >= next_scan:  # a new or changed file starts the next run at once
+                next_scan = time.monotonic() + 1.0
+                now = _inbox_snapshot(cfg.inbox)
+                if now != before:
+                    changed = sorted(set(now) ^ set(before) | {k for k in now if now.get(k) != before.get(k)})
+                    log.log("watch_triggered", reason="inbox changed", files=changed[:20])
+                    break
     log.log("watch_stopped", reason=reason, runs=len(results))
     return results
 
@@ -389,3 +398,12 @@ def infer_topics(cfg: RunConfig, llm, audit: AuditLog) -> list[str]:
     topics = topics[:3] or ["research"]
     audit.log("topics_inferred", topics=topics, note="topics was empty in paperwatch.toml")
     return topics
+
+
+def _inbox_snapshot(inbox: Path) -> dict[str, tuple[int, int]]:
+    snap = {}
+    for p in Path(inbox).rglob("*"):
+        if p.is_file() and not p.name.startswith("."):
+            st = p.stat()
+            snap[str(p.relative_to(inbox))] = (st.st_mtime_ns, st.st_size)
+    return snap
