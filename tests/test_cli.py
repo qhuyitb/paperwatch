@@ -51,3 +51,12 @@ def test_config_file_and_approvals_commands(tmp_path):
     assert a.returncode == 0 and "no pending approvals" in a.stdout
     k = pw(tmp_path, "kill")
     assert k.returncode == 0 and (tmp_path / "ws" / "KILL").exists()
+
+
+def test_resume_clears_kill_flag(tmp_path):
+    pw(tmp_path, "kill")
+    r = pw(tmp_path, "run", "--mock", "--inbox", str(FIX))
+    assert r.returncode == 1 and "refused" in r.stdout
+    assert pw(tmp_path, "resume").returncode == 0
+    assert not (tmp_path / "workspace" / "KILL").exists()
+    assert pw(tmp_path, "run", "--mock", "--inbox", str(FIX)).returncode == 0

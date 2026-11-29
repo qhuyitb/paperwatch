@@ -70,12 +70,16 @@ def test_kill_cancels_pending_tool(tmp_path):
     assert s["partial_brief"] is True
 
 
-def test_stale_kill_flag_cleared(tmp_path):
+def test_kill_flag_blocks_next_run_until_resume(tmp_path):
     c = cfg(tmp_path)
     c.workspace.mkdir(parents=True)
-    c.kill_flag.write_text("old")
-    s = run(c, MockLLM(c.topics))
-    assert s["status"] == "done" and "kill_flag_cleared" in events(s)
+    c.kill_flag.write_text("user pressed kill")
+    llm = ScriptLLM([[ToolCall("a", "list_inbox", {})]])
+    s = run(c, llm)
+    assert s["status"] == "refused" and llm.n == 0 and "run_refused" in events(s)
+    assert c.kill_flag.exists()
+    KillSwitch(c.kill_flag).clear()
+    assert run(c, MockLLM(c.topics))["status"] == "done"
 
 
 def test_delete_is_queued_not_run(tmp_path):

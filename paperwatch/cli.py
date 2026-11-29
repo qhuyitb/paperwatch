@@ -63,6 +63,9 @@ def cmd_run(args) -> int:
         url = serve_in_thread(cfg, kill, port=args.port)
         print(f"dashboard: {url}")
     summary = run(cfg, llm, audit=audit, kill=kill)
+    if summary["status"] == "refused":
+        print("status: refused (kill switch is set). Run `paperwatch resume` to allow runs again.")
+        return 1
     print(f"status: {summary['status']}  steps: {summary['steps']}  tool calls: {summary['tool_calls']}  "
           f"denied: {summary['denied']}  paused: {summary['paused']}  tokens: {summary['tokens']}")
     print(f"brief: {cfg.workspace / 'brief.md'}{' (partial)' if summary['partial_brief'] else ''}")
@@ -128,6 +131,13 @@ def cmd_kill(args) -> int:
     return 0
 
 
+def cmd_resume(args) -> int:
+    cfg = load_config(args.config)
+    cleared = KillSwitch(cfg.kill_flag).clear()
+    print("kill switch cleared, runs are allowed again" if cleared else "kill switch was not set")
+    return 0
+
+
 def cmd_dashboard(args) -> int:
     from .dashboard import serve
 
@@ -159,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("id")
     a.add_argument("--reject", action="store_true")
     a.set_defaults(fn=cmd_approve)
-    sub.add_parser("kill", help="stop a running agent").set_defaults(fn=cmd_kill)
+    sub.add_parser("kill", help="stop a running agent and block new runs").set_defaults(fn=cmd_kill)
+    sub.add_parser("resume", help="clear the kill switch so runs are allowed again").set_defaults(fn=cmd_resume)
     d = sub.add_parser("dashboard", help="serve the dashboard only")
     d.add_argument("--port", type=int, default=8765)
     d.set_defaults(fn=cmd_dashboard)

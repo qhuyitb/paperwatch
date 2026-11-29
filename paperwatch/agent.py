@@ -56,11 +56,15 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     kill = kill or KillSwitch(cfg.kill_flag)
     approvals = Approvals(cfg.approvals_path)
     ws = Workspace(cfg.workspace)
-    if kill.clear():
-        audit.log("kill_flag_cleared", note="stale kill flag from an earlier run removed")
     summary = {"run_id": audit.run_id, "audit_path": str(audit.path), "status": "running", "steps": 0,
                "tool_calls": 0, "denied": 0, "paused": 0, "cancelled": 0,
                "tokens": {"prompt": 0, "output": 0}, "partial_brief": False}
+
+    if kill.is_set():  # a kill stays in force until a human runs `paperwatch resume`
+        audit.log("run_refused", reason=kill.reason, hint="run `paperwatch resume` to clear the kill switch")
+        summary.update(status="refused", approvals_pending=len(approvals.list()))
+        audit.log("run_end", **{k: v for k, v in summary.items() if k != "audit_path"})
+        return summary
 
     def add_usage(u: dict | None):
         if u:
