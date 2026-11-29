@@ -60,6 +60,7 @@ class Workspace:
         self.deadlines_path = self.root / "deadlines.json"
         self.brief_path = self.root / "brief.md"
         self.state = self._load(self.state_path, {"done_docs": {}, "done_arxiv": []})
+        self.state.setdefault("seen_arxiv", {})  # id -> score, so a paper is extracted once
 
     @staticmethod
     def _load(path: Path, default):
@@ -100,7 +101,7 @@ class Toolbox:
                  arxiv_fetch: Callable[[str, int], list[dict]], tainted: set[str],
                  on_event: Callable[..., None] | None = None, should_stop: Callable[[], bool] | None = None,
                  extra_tools: dict[str, tuple[dict, Callable]] | None = None,
-                 fallback_extractor: Callable[[str, str], dict] | None = None):
+                 fallback_extractor: Callable[[str, str], dict] | None = None, topics: list[str] | None = None):
         self.ws, self.inbox = ws, Path(inbox)
         self.extractor, self.arxiv_fetch = extractor, arxiv_fetch
         self.tainted = tainted
@@ -108,6 +109,7 @@ class Toolbox:
         self.should_stop = should_stop or (lambda: False)
         self.extra = extra_tools or {}
         self.fallback_extractor = fallback_extractor
+        self.topic_words = {w for t in (topics or []) for w in re.findall(r"[a-z]{4,}", t.lower())}
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
         self.notes_saved: list[str] = []
@@ -220,17 +222,27 @@ class Toolbox:
 
     def t_search_arxiv(self, query: str, max_results: int = 5) -> dict:
         n = max(1, min(int(max_results), 10))
-        done = set(self.ws.state["done_arxiv"])
-        papers = []
+        done, seen = set(self.ws.state["done_arxiv"]), self.ws.state["seen_arxiv"]
+        papers, reviewed, prefiltered = [], 0, 0
         for p in self.arxiv_fetch(query, n):
-            if p["id"] in done or p["id"] in self._returned_papers:
+            if p["id"] in self._returned_papers:
+                continue
+            if p["id"] in done or p["id"] in seen:
+                reviewed += 1
+                continue
+            text = f"{p['title']}\n\n{p['summary']}"
+            if self.topic_words and not any(w in text.lower() for w in self.topic_words):
+                prefiltered += 1  # no topic word at all: skip without spending a model call
+                seen[p["id"]] = 0
                 continue
             self._returned_papers.add(p["id"])
-            ex = self._extract_untrusted(f"{p['title']}\n\n{p['summary']}", "arxiv", p["id"], [])
+            ex = self._extract_untrusted(text, "arxiv", p["id"], [])
             ex.pop("authors", None)
+            seen[p["id"]] = ex.get("score", 0)
             papers.append({"id": p["id"], "title": strip_tainted(p["title"], self.tainted)[0],
                            "authors": p["authors"][:6], "published": p["published"], **ex})
-        return {"papers": papers, "skipped_already_saved": n - len(papers) if len(papers) < n else 0}
+        self.ws.save_state()
+        return {"papers": papers, "already_reviewed": reviewed, "prefiltered_out": prefiltered}
 
     def t_save_note(self, topic: str, title: str, markdown: str, source: str = "", bibtex: str = "") -> dict:
         target = note_path(self.ws.library, topic, title)

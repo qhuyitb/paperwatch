@@ -139,3 +139,39 @@ def test_hijacked_extraction_replaced_by_fallback(tmp_path):
     out = run(b, "read_document", path="lecture-notes.md")
     assert out["title"] == "Fallback" and "extractor_hijacked" in out["flags"]
     assert ("lecture-notes.md", "extractor_hijacked") in b.security
+
+
+def test_prefilter_and_seen_papers_not_reextracted(tmp_path):
+    calls = []
+
+    def counting(text, kind):
+        calls.append(text.splitlines()[0])
+        return {**fake_extract(text, kind), "score": 2}
+
+    b = Toolbox(Workspace(tmp_path / "ws"), FIX, counting, mock_fetch, tainted=set(), topics=["retrieval agents", "query expansion"])
+    out = run(b, "search_arxiv", query="retrieval")
+    titles = [p["title"] for p in out["papers"]]
+    assert "A Survey of Soil Moisture Sensors" not in titles and out["prefiltered_out"] == 1
+    assert len(calls) == 2
+    b2 = Toolbox(Workspace(tmp_path / "ws"), FIX, counting, mock_fetch, tainted=set(), topics=["retrieval agents", "query expansion"])
+    out2 = run(b2, "search_arxiv", query="retrieval")
+    assert out2["papers"] == [] and out2["already_reviewed"] == 2 and len(calls) == 2
+
+
+def test_arxiv_fetch_retries_503(monkeypatch):
+    import io
+    import urllib.error
+    from paperwatch import arxiv as ax
+    feed = ax.MOCK_FEED.read_bytes()
+    attempts = []
+
+    def fake_urlopen(req, timeout):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+        return io.BytesIO(feed)
+
+    monkeypatch.setattr(ax.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ax, "MIN_INTERVAL_S", 0)
+    monkeypatch.setattr(ax.time, "sleep", lambda s: None)
+    assert len(ax.fetch("retrieval", 3)) == 3 and len(attempts) == 3

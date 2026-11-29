@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -55,8 +56,18 @@ def fetch(query: str, max_results: int) -> list[dict]:
             time.sleep(wait)
         _last_call = time.monotonic()
     req = urllib.request.Request(url, headers={"User-Agent": "paperwatch/0.1"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return parse_feed(resp.read().decode("utf-8"))
+    for attempt in range(3):  # arXiv often answers 503 under load
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return parse_feed(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 2:
+                raise
+        time.sleep(MIN_INTERVAL_S * (attempt + 1))
+    return []
 
 
 def mock_fetch(query: str, max_results: int) -> list[dict]:
