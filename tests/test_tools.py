@@ -175,3 +175,29 @@ def test_arxiv_fetch_retries_503(monkeypatch):
     monkeypatch.setattr(ax, "MIN_INTERVAL_S", 0)
     monkeypatch.setattr(ax.time, "sleep", lambda s: None)
     assert len(ax.fetch("retrieval", 3)) == 3 and len(attempts) == 3
+
+
+def test_deadlines_ics_days_left_and_cross_file_conflict(box):
+    from datetime import date, timedelta
+    soon = (date.today() + timedelta(days=5)).isoformat()
+    later = (date.today() + timedelta(days=8)).isoformat()
+    run(box, "add_deadline", task="Project report due", date_iso=soon, source="syllabus.md")
+    run(box, "add_deadline", task="project report deadline", date_iso=later, source="seminar.txt")
+    run(box, "add_deadline", task="Homework 3", date_iso=soon, source="hw.md")
+    run(box, "write_brief", markdown="# Brief")
+    brief = (box.ws.root / "brief.md").read_text()
+    assert "in 5 days" in brief
+    cross = [l for l in brief.splitlines() if "CONFLICT" in l and "syllabus.md" in l and "seminar.txt" in l]
+    assert len(cross) == 1
+    ics = (box.ws.root / "deadlines.ics").read_text()
+    assert ics.startswith("BEGIN:VCALENDAR") and ics.count("BEGIN:VEVENT") == 3
+    assert "DTSTART;VALUE=DATE:" + soon.replace("-", "") in ics and "[CONFLICT]" in ics
+
+
+def test_references_bib_merged_without_duplicates(box):
+    bib = "@misc{arxiv_2611_90001,\n  title={Budgeted Retrieval}\n}"
+    run(box, "save_note", topic="IR", title="A", markdown="m", bibtex=bib)
+    run(box, "save_note", topic="IR", title="B", markdown="m", bibtex=bib)
+    run(box, "save_note", topic="IR", title="C", markdown="m", bibtex="@misc{other_key,\n  title={X}\n}")
+    refs = (box.ws.library / "references.bib").read_text()
+    assert refs.count("@misc{arxiv_2611_90001") == 1 and "@misc{other_key" in refs

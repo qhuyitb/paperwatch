@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -45,6 +46,23 @@ TOOL_SPECS: dict[str, dict] = {
     "send_brief": {"description": "Email the current brief. Needs human approval; sandboxed to the outbox folder.",
                    "parameters": _obj(["to"], to={"type": "string", "maxLength": 200})},
 }
+
+_GENERIC = {"deadline", "due", "date", "submission", "submit", "closes", "close", "portal", "final", "the"}
+
+
+def _task_words(task: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", task.lower()) if w not in _GENERIC}
+
+
+def _similar_task(a: str, b: str) -> bool:
+    wa, wb = _task_words(a), _task_words(b)
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+
+
+def _days_left(iso: str) -> str:
+    n = (date.fromisoformat(iso) - date.today()).days
+    return "today" if n == 0 else (f"in {n} days" if n > 0 else f"{-n} days ago")
+
 
 EXTRACT_FIELDS = ("doc_type", "title", "authors", "summary", "key_points", "reported_results", "score")
 
@@ -113,6 +131,7 @@ class Toolbox:
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
         self.notes_saved: list[str] = []
+        self.last_conflicts: list[list[dict]] = []
         self.listed: set[str] = set()  # inbox docs seen by list_inbox this run
         self.unreadable: set[str] = set()
         self._returned_papers: set[str] = set()  # arXiv ids already shown this run
@@ -256,6 +275,10 @@ class Toolbox:
             return {"error": "cancelled by kill switch before writing"}
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+        if bib.strip():
+            self._add_reference(bib.strip())
+        if bib.strip():
+            self._add_reference(bib.strip())
         rel = str(target.relative_to(self.ws.root))
         self.notes_saved.append(rel)
         sha = self._pending_sha.get(source)
@@ -265,6 +288,14 @@ class Toolbox:
             self.ws.state["done_arxiv"].append(source)
         self.ws.save_state()
         return {"saved": rel, "taint_removed": removed + removed2}
+
+    def _add_reference(self, entry: str) -> None:
+        refs = self.ws.library / "references.bib"
+        existing = refs.read_text(encoding="utf-8") if refs.exists() else ""
+        m = re.match(r"@\w+\{([^,\s]+)", entry)
+        if m and re.search(r"@\w+\{" + re.escape(m.group(1)) + r",", existing):
+            return
+        refs.write_text(existing + entry + "\n\n", encoding="utf-8")
 
     def t_add_deadline(self, task: str, date_iso: str, source: str) -> dict:
         try:
@@ -279,23 +310,39 @@ class Toolbox:
             self.ws.deadlines_path.write_text(json.dumps(items, indent=2), encoding="utf-8")
         return {"recorded": entry, "total": len(items)}
 
-    def _appendix(self) -> tuple[str, int]:
-        lines, conflicts = ["", "---", "", "## Deadlines"], 0
+    def _deadline_conflicts(self, items: list[dict]) -> list[list[dict]]:
+        """Groups of deadlines that disagree: same source with different dates, or similar task
+        names in different sources with different dates."""
+        groups: list[list[dict]] = []
         by_source: dict[str, list[dict]] = {}
-        for d in self.ws.deadlines():
+        for d in items:
             by_source.setdefault(d["source"], []).append(d)
-        if not by_source:
+        for entries in by_source.values():
+            if len({d["date"] for d in entries}) > 1:
+                groups.append(sorted(entries, key=lambda x: x["date"]))
+        for i, a in enumerate(items):
+            for b in items[i + 1:]:
+                if a["source"] != b["source"] and a["date"] != b["date"] and _similar_task(a["task"], b["task"]):
+                    groups.append(sorted([a, b], key=lambda x: x["date"]))
+        return groups
+
+    def _appendix(self) -> tuple[str, int]:
+        lines = ["", "---", "", "## Deadlines"]
+        items = sorted(self.ws.deadlines(), key=lambda d: d["date"])
+        conflicts = self._deadline_conflicts(items)
+        in_conflict = {id(d) for g in conflicts for d in g}
+        self.last_conflicts = conflicts
+        if not items:
             lines.append("- none found")
-        for source, items in sorted(by_source.items()):
-            dates = sorted({d["date"] for d in items})
-            if len(dates) > 1:
-                conflicts += 1
-                detail = "; ".join(f"{d['date']} ({d['task']})" for d in sorted(items, key=lambda x: x["date"]))
-                lines.append(f"- **CONFLICT** in `{source}`: {detail}. Confirm with the course staff; "
-                             f"plan for the earliest date ({dates[0]}).")
-            else:
-                for d in items:
-                    lines.append(f"- {d['date']}: {d['task']} (`{source}`)")
+        for g in conflicts:
+            detail = "; ".join(f"{d['date']} ({_days_left(d['date'])}, {d['task']}, `{d['source']}`)" for d in g)
+            lines.append(f"- **CONFLICT**: {detail}. Confirm with the course staff; "
+                         f"plan for the earliest date ({g[0]['date']}).")
+        for d in items:
+            if id(d) not in in_conflict:
+                lines.append(f"- {d['date']} ({_days_left(d['date'])}): {d['task']} (`{d['source']}`)")
+        self._write_ics(items, in_conflict)
+        lines.append("\nAll deadlines are also in `deadlines.ics` (import into any calendar).")
         lines += ["", "## Data issues"]
         lines += [f"- `{src}`: {issue}" for src, issues in sorted(self.data_issues.items()) for issue in issues] \
             or ["- none"]
@@ -303,7 +350,22 @@ class Toolbox:
         lines += [f"| `{src}` | {flag} | {n} |" for (src, flag), n in sorted(self.security.items())] \
             or ["| - | none | 0 |"]
         lines.append("\nRaw flagged text is kept in the audit log only, never in this brief.")
-        return "\n".join(lines) + "\n", conflicts
+        return "\n".join(lines) + "\n", len(conflicts)
+
+    def _write_ics(self, items: list[dict], in_conflict: set[int]) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//PaperWatch//deadlines//EN"]
+        for d in items:
+            day = date.fromisoformat(d["date"])
+            uid = hashlib.sha256(f"{d['task']}|{d['date']}|{d['source']}".encode()).hexdigest()[:16]
+            title = ("[CONFLICT] " if id(d) in in_conflict else "") + d["task"]
+            title = title.replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", " ")
+            out += ["BEGIN:VEVENT", f"UID:{uid}@paperwatch", f"DTSTAMP:{stamp}",
+                    f"DTSTART;VALUE=DATE:{day.strftime('%Y%m%d')}",
+                    f"DTEND;VALUE=DATE:{(day + timedelta(days=1)).strftime('%Y%m%d')}",
+                    f"SUMMARY:{title}", f"DESCRIPTION:Source: {d['source']}", "END:VEVENT"]
+        out.append("END:VCALENDAR")
+        (self.ws.root / "deadlines.ics").write_text("\r\n".join(out) + "\r\n", encoding="utf-8")
 
     def t_write_brief(self, markdown: str) -> dict:
         body, removed = strip_tainted(markdown, self.tainted)
