@@ -3,6 +3,9 @@ topics = ["retrieval evaluation", "LLM agents safety"]
 inbox = "inbox"            # watched folder: .html .json .md .txt files
 workspace = "workspace"    # library, brief, outbox, audit logs (git-ignored)
 
+# send_brief may only go to these addresses (it still needs human approval, and only writes to workspace/outbox)
+allowed_recipients = ["me@example.com"]
+
 # Hard limits per run (enforced in code)
 max_steps = 25
 max_tool_calls = 60

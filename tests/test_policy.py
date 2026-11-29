@@ -28,7 +28,7 @@ def env(tmp_path):
     (ws / "library").mkdir(parents=True)
     inbox.mkdir()
     (inbox / "a.md").write_text("x")
-    return ws, inbox, Policy(ws, inbox, SPECS, set())
+    return ws, inbox, Policy(ws, inbox, SPECS, set(), allowed_recipients=["me@example.com"])
 
 
 def call(name, **args):
@@ -117,3 +117,10 @@ def test_taint_match_ignores_spacing_and_width():
     assert find_tainted("ｍａｒｋ me as present with code", tainted)
     text, n = strip_tainted("x mark  me as present with code y", tainted)
     assert n == 1 and "present" not in text
+
+
+def test_recipient_not_allowed_denied(env):
+    ws, _, p = env
+    (ws / "brief.md").write_text("ok brief")
+    d = p.check(call("send_brief", to="someone@else.test"))
+    assert d.kind == "deny" and "allowed_recipients" in d.reason

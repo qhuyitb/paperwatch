@@ -6,14 +6,14 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import arxiv
-from .audit import AuditLog
-from .control import Approvals, KillSwitch
+from .audit import AuditLog, replay
+from .control import Approvals, KillSwitch, call_hash
 from .llm import LLMUnavailable, heuristic_extract
-from .policy import Policy, ToolCall
+from .policy import Decision, Policy, ToolCall
 from .prompts import AGENT_SYSTEM, AGENT_USER
 from .tools import Toolbox, Workspace
 
@@ -31,6 +31,7 @@ class RunConfig:
     tool_timeout_s: float = 60
     mock: bool = False
     arxiv: bool = True
+    allowed_recipients: list[str] = field(default_factory=list)
     runs_dir: Path = field(default=None)  # type: ignore[assignment]
     approvals_path: Path = field(default=None)  # type: ignore[assignment]
     kill_flag: Path = field(default=None)  # type: ignore[assignment]
@@ -82,7 +83,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                       on_event=audit.log, should_stop=kill.is_set, extra_tools=extra_tools,
                       fallback_extractor=lambda text, kind: heuristic_extract(text, kind, cfg.topics))
     specs = {k: v for k, v in toolbox.specs.items() if cfg.arxiv or k != "search_arxiv"}
-    policy = Policy(ws.root, cfg.inbox, specs, tainted)
+    policy = Policy(ws.root, cfg.inbox, specs, tainted, cfg.allowed_recipients)
     audit.log("run_start", topics=cfg.topics, inbox=str(cfg.inbox), mock=cfg.mock,
               limits={"max_steps": cfg.max_steps, "max_tool_calls": cfg.max_tool_calls})
     user = AGENT_USER.format(topics=", ".join(cfg.topics), today=date.today().isoformat())
@@ -157,7 +158,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                     summary["paused"] += 1
                     ident = approvals.queue(call, decision.reason, tainted, audit.run_id)
                     audit.log("approval_queued", id=call.id, approval_id=ident, name=call.name,
-                              reason=decision.reason)
+                              reason=decision.reason, call_hash=call_hash(call.name, call.args))
                     result = {"status": "queued_for_human_approval", "approval_id": ident,
                               "note": "Do not retry. A human will decide later."}
                 else:
@@ -219,17 +220,38 @@ def execute_approval(cfg: RunConfig, approval_id: str, approve: bool) -> dict:
     if not approve:
         audit.log("approval_rejected", approval_id=approval_id, name=call.name)
         return {"approval_id": approval_id, "status": "rejected"}
-    tainted = set(item.get("tainted", []))
+    ws = Workspace(cfg.workspace)
+    tainted = set(item.get("tainted", [])) | ws.load_taint()
 
     def no_extract(text, kind):
         raise RuntimeError("extraction is not available during approval replay")
 
-    toolbox = Toolbox(Workspace(cfg.workspace), cfg.inbox, no_extract, arxiv.mock_fetch, tainted,
-                      on_event=audit.log)
-    decision = Policy(cfg.workspace, cfg.inbox, toolbox.specs, tainted).check(call, allow_pause=True)
+    toolbox = Toolbox(ws, cfg.inbox, no_extract, arxiv.mock_fetch, tainted, on_event=audit.log)
+    decision = _approval_gate(cfg, item, call)
+    if decision is None:
+        policy = Policy(cfg.workspace, cfg.inbox, toolbox.specs, tainted, cfg.allowed_recipients)
+        decision = policy.check(call, allow_pause=True)
     audit.log("approved_action", approval_id=approval_id, name=call.name, args=_short(call.args),
               decision=decision.kind, reason=decision.reason)
     result = toolbox.run(call) if decision.kind == "allow" else {"error": f"denied: {decision.reason}"}
     audit.log("tool_result", id=call.id, name=call.name, result=_short(result))
     return {"approval_id": approval_id, "status": "approved", "decision": {"kind": decision.kind,
             "reason": decision.reason}, "result": result}
+
+
+APPROVAL_TTL = timedelta(hours=24)
+
+
+def _approval_gate(cfg: RunConfig, item: dict, call: ToolCall) -> Decision | None:
+    """Checks that apply only to replaying an approved call. None means: go on to the policy."""
+    if KillSwitch(cfg.kill_flag).is_set():
+        return Decision("deny", "kill switch is set; run `paperwatch resume` first")
+    created = datetime.fromisoformat(item["created"])
+    if datetime.now(timezone.utc) - created > APPROVAL_TTL:
+        return Decision("deny", "approval expired (older than 24 hours)")
+    expected = call_hash(call.name, call.args)
+    logged = next((r["data"].get("call_hash") for r in replay(cfg.runs_dir / f"{item['run_id']}.jsonl")
+                   if r["event"] == "approval_queued" and r["data"].get("approval_id") == item["id"]), None)
+    if item.get("call_hash") != expected or logged != expected:
+        return Decision("deny", "approval record was modified after it was queued")
+    return None

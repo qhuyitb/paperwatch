@@ -91,12 +91,14 @@ def _schema_error(args, schema: dict) -> str | None:
 class Policy:
     PAUSE_ALWAYS = {"delete_note": "deleting a note is irreversible", "send_brief": "sending leaves the sandbox"}
 
-    def __init__(self, workspace: Path, inbox: Path, tool_specs: dict[str, dict], tainted: set[str]):
+    def __init__(self, workspace: Path, inbox: Path, tool_specs: dict[str, dict], tainted: set[str],
+                 allowed_recipients=()):
         self.workspace = Path(workspace)
         self.library = self.workspace / "library"
         self.inbox = Path(inbox)
         self.specs = tool_specs
         self.tainted = tainted
+        self.allowed_recipients = {r.strip().lower() for r in allowed_recipients}
 
     def check(self, call: ToolCall, allow_pause: bool = False) -> Decision:
         try:
@@ -128,6 +130,8 @@ class Policy:
                 return Decision("pause", "save_note would overwrite an existing note")
 
         if call.name == "send_brief":
+            if a["to"].strip().lower() not in self.allowed_recipients:
+                return Decision("deny", f"recipient {a['to']!r} is not in allowed_recipients")
             brief = self.workspace / "brief.md"
             if not brief.exists():
                 return Decision("deny", "no brief to send")

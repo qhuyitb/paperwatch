@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import threading
@@ -40,6 +41,11 @@ class KillSwitch:
         return existed
 
 
+def call_hash(name: str, args: dict) -> str:
+    canonical = json.dumps({"name": name, "args": args}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class Approvals:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -61,7 +67,8 @@ class Approvals:
             ident = secrets.token_hex(3)
             items.append({"id": ident, "status": "pending", "reason": reason, "run_id": run_id,
                           "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                          "call": {"name": call.name, "args": call.args}, "tainted": sorted(tainted)})
+                          "call": {"name": call.name, "args": call.args},
+                          "call_hash": call_hash(call.name, call.args), "tainted": sorted(tainted)})
             self._write(items)
             return ident
 
