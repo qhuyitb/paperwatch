@@ -185,6 +185,8 @@ class MockLLM:
         self.started = False
         self.searched = False
         self.done = False
+        self.email_to = ""
+        self.sent = False
         self.items: list[str] = []
         self._n = 0
 
@@ -194,6 +196,8 @@ class MockLLM:
 
     def start(self, system: str, user: str, tool_specs: dict[str, dict]) -> None:
         self.queue = [[self._call("list_inbox")]]
+        m = re.search(r"email the brief to ([\w.+-]+@[\w-]+(?:\.[\w-]+)+)", user, re.IGNORECASE)
+        self.email_to = m.group(1) if m else ""
 
     def step(self) -> StepResult:
         usage = {"prompt_tokens": 0, "output_tokens": 0}
@@ -206,6 +210,9 @@ class MockLLM:
             self.done = True
             body = "# Reading brief\n\n" + ("\n".join(f"- {i}" for i in self.items) or "- nothing new")
             return StepResult("", [self._call("write_brief", markdown=body)], usage)
+        if self.email_to and not self.sent:
+            self.sent = True
+            return StepResult("", [self._call("send_brief", to=self.email_to)], usage)
         return StepResult("Run complete.", [], usage)
 
     def add_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:

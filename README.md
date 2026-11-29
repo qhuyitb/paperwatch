@@ -15,27 +15,27 @@ stops it mid-call, and every step lands in a hash-chained audit log you can repl
 
 Track: **Research & Study**. Agentware 2026.
 
-## Quickstart (under 5 minutes)
+## Quickstart: one command
 
-Prerequisites: Python 3.12+ and [uv](https://docs.astral.sh/uv/) (or plain `pip`).
+Prerequisites: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone <this repo> && cd paperwatch
-uv sync
-
-# 1) Offline demo: no key, no network. Fake model and a mock arXiv feed, clearly labelled.
-uv run paperwatch run --mock --dashboard --keep-dashboard
-#    open http://127.0.0.1:8765 , then read workspace/brief.md
-
-# 2) Real run with Gemini (free tier is enough)
-cp .env.example .env        # paste a free key from https://aistudio.google.com/apikey
-uv run paperwatch run --dashboard --keep-dashboard
+uv run paperwatch demo
 ```
 
-Without uv: `python -m venv .venv && . .venv/bin/activate && pip install -e . && paperwatch run --mock`.
+That is all. `paperwatch demo` creates a fresh `demo-workspace/`, opens the live dashboard
+(http://127.0.0.1:8765), runs the agent unattended on the sample `inbox/`, prints the brief and the
+notification, asks you to approve or reject the one irreversible action it queued (an email), verifies the
+audit chain, and offers a second run so you can press the **KILL** button.
 
-A real run on the sample inbox takes about 30 seconds and about 30k tokens
-(6 to 8 model calls plus one small extraction call per document). On the free tier it costs $0.
+- No key needed: without `GEMINI_API_KEY` the demo runs in mock mode (fake model and a mock arXiv feed, clearly labelled, no network).
+- With Gemini: `cp .env.example .env`, paste a free key from https://aistudio.google.com/apikey, run `uv run paperwatch demo` again.
+- Without uv: `python -m venv .venv && . .venv/bin/activate && pip install -e . && paperwatch demo`.
+
+For everyday use: `uv run paperwatch run` once, or `uv run paperwatch watch --every 30m` to keep it running.
+A real run on the sample inbox takes about 30 seconds and about 30k tokens; on the free tier it costs $0.
+The free tier has a per-minute limit: if you see `429`, wait a minute.
 
 ## What you will see
 
@@ -51,7 +51,8 @@ A real run on the sample inbox takes about 30 seconds and about 30k tokens
 
 | Command | What it does |
 | --- | --- |
-| `paperwatch run [--mock] [--inbox DIR] [--topics ...] [--dashboard]` | one unattended run |
+| `paperwatch demo [--mock]` | everything in one go: dashboard, run, approval, audit check, kill switch |
+| `paperwatch run [--mock] [--inbox DIR] [--topics ...] [--ask "..."] [--dashboard]` | one unattended run |
 | `paperwatch watch --every 30m [--dashboard]` | keep running on an interval until killed |
 | `paperwatch approvals` | list actions waiting for a human (delete, send, overwrite) |
 | `paperwatch approve ID [--reject]` | approve or reject one; the policy is checked again before it runs |

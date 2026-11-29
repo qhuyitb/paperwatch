@@ -38,7 +38,8 @@ class RunConfig:
     arxiv: bool = True
     allowed_recipients: list[str] = field(default_factory=list)
     notify_ntfy_topic: str = ""
-    request: str = ""  # optional one-off instruction from the student, e.g. "email the brief to me"
+    request: str = ""
+    step_delay_s: float = 0  # demo only: slow the loop down so a human can watch and press KILL  # optional one-off instruction from the student, e.g. "email the brief to me"
     notify_ntfy_server: str = "https://ntfy.sh"
     runs_dir: Path = field(default=None)  # type: ignore[assignment]
     approvals_path: Path = field(default=None)  # type: ignore[assignment]
@@ -127,6 +128,13 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                 status = "budget"
                 audit.log("budget_exceeded", limit=over[0][0], value=over[0][1])
                 break
+            if cfg.step_delay_s and summary["steps"]:
+                pause_until = time.monotonic() + cfg.step_delay_s
+                while time.monotonic() < pause_until and not kill.is_set():
+                    time.sleep(POLL_S)
+                if kill.is_set():
+                    status = "killed"
+                    break
             try:
                 step_started = time.monotonic()
                 pending = executor.submit(llm.step)  # in a thread so the kill switch can interrupt the wait

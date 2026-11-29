@@ -112,6 +112,14 @@ def cmd_watch(args) -> int:
     os._exit(0)
 
 
+def cmd_demo(args) -> int:
+    from .demo import run_demo
+
+    code = run_demo(mock=True if args.mock else None, open_browser=not args.no_browser, port=args.port)
+    sys.stdout.flush()
+    os._exit(code)
+
+
 def cmd_replay(args) -> int:
     cfg = load_config(args.config)
     for rec in replay(_resolve_run(cfg, args.run)):
@@ -186,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--keep-dashboard", action="store_true", help="keep the dashboard open after the run")
     r.add_argument("--port", type=int, default=8765)
     r.set_defaults(fn=cmd_run)
+    dm = sub.add_parser("demo", help="one command: fresh workspace, dashboard, a full run, approval, audit, kill")
+    dm.add_argument("--mock", action="store_true", help="force offline mode (default when no GEMINI_API_KEY)")
+    dm.add_argument("--no-browser", action="store_true")
+    dm.add_argument("--port", type=int, default=8765)
+    dm.set_defaults(fn=cmd_demo)
     w = sub.add_parser("watch", help="run unattended every interval until killed")
     w.add_argument("--every", default="30m", help="interval, e.g. 45s, 30m, 2h (default 30m)")
     w.add_argument("--max-runs", type=int, default=None)
