@@ -73,6 +73,7 @@
     <div class="stat"><small>Denied / paused</small><b id="dp">0 / 0</b></div>
     <div class="stat"><small>Tokens in / out</small><b id="tokens">0 / 0</b></div>
     <div class="stat"><small>Cost</small><b id="cost" title="Gemini free tier">$0.00</b></div>
+    <div class="stat"><small>API requests today</small><b id="reqs" title="counted per model in workspace/usage.json">0</b></div>
     <div class="stat"><small>Audit chain</small><b><span id="chain" class="pill">-</span></b></div>
   </div>
   <button id="kill" title="Stop the agent now. Pending tool calls are cancelled, not finished.">KILL</button>
@@ -145,6 +146,9 @@ async function refresh() {
     $("run").textContent = s.run_id || "-";
     $("steps").textContent = s.steps; $("calls").textContent = s.tool_calls;
     $("tool").textContent = s.last_tool || "-";
+    const rq = s.requests_today || {};
+    $("reqs").textContent = Object.values(rq).reduce((a, b) => a + b, 0);
+    $("reqs").title = Object.entries(rq).map(([m, n]) => `${m}: ${n}`).join("\n") || "none yet";
     $("dp").textContent = `${s.denied} / ${s.paused}`;
     $("tokens").textContent = `${s.tokens.prompt.toLocaleString()} / ${s.tokens.output.toLocaleString()}`;
     $("kill").disabled = s.status !== "running" || s.kill_set;

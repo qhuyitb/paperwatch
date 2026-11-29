@@ -69,7 +69,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     ws = Workspace(cfg.workspace)
     summary = {"run_id": audit.run_id, "audit_path": str(audit.path), "status": "running", "steps": 0,
                "tool_calls": 0, "denied": 0, "paused": 0, "cancelled": 0,
-               "tokens": {"prompt": 0, "output": 0}, "partial_brief": False}
+               "tokens": {"prompt": 0, "output": 0}, "partial_brief": False,
+               "extract_fallbacks": 0}
 
     if kill.is_set():  # a kill stays in force until a human runs `paperwatch resume`
         audit.log("run_refused", reason=kill.reason, hint="run `paperwatch resume` to clear the kill switch")
@@ -84,7 +85,12 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
             summary["tokens"]["output"] += u.get("output_tokens", 0)
 
     def extractor(text: str, kind: str) -> dict:
-        ex = llm.extract(text, kind)
+        try:
+            ex = llm.extract(text, kind)
+        except LLMUnavailable as exc:  # quota or outage: keep working without the model
+            summary["extract_fallbacks"] += 1
+            audit.log("extract_fallback", error=str(exc)[:200], note="model-free extraction used")
+            return heuristic_extract(text, kind, cfg.topics)
         add_usage(ex.pop("_usage", None))
         return ex
 

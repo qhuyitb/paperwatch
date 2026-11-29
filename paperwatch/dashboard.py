@@ -6,6 +6,7 @@ import asyncio
 import json
 import threading
 import time
+from datetime import date
 from pathlib import Path
 from typing import Callable
 
@@ -72,6 +73,11 @@ def create_app(cfg: RunConfig, kill: KillSwitch, approvals: Approvals,
         st = status_from(read_events(cfg.runs_dir))
         st["kill_set"] = kill.is_set()
         st["approvals_pending"] = len(approvals.list())
+        try:
+            usage = json.loads((cfg.workspace / "usage.json").read_text(encoding="utf-8"))
+            st["requests_today"] = usage.get(date.today().isoformat(), {})
+        except (FileNotFoundError, json.JSONDecodeError):
+            st["requests_today"] = {}
         return st
 
     @app.post("/api/kill")

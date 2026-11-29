@@ -45,4 +45,6 @@ def make_llm(cfg: RunConfig):
         raise ConfigError("GEMINI_API_KEY is not set. Copy .env.example to .env and add a free key from "
                           "https://aistudio.google.com/apikey, or run with --mock (no key, no network).")
     return GeminiLLM(os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-                     os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), key, cfg.topics)
+                     os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), key, cfg.topics,
+                     min_interval_s=float(os.environ.get("GEMINI_MIN_INTERVAL_S", "4")),
+                     usage_path=cfg.workspace / "usage.json")

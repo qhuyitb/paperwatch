@@ -153,3 +153,17 @@ def test_daily_quota_gives_up_without_sleeping(monkeypatch):
     with pytest.raises(LLMUnavailable):
         g.step()
     assert client.models.calls == 1 and sleeps == []
+
+
+def test_pacing_and_usage_counter(tmp_path):
+    import time as _t
+    client = FakeClient([])
+    client.models = EchoModels(False)
+    g = GeminiLLM("m", "f", api_key="x", topics=["t"], client=client, min_interval_s=0.3,
+                  usage_path=tmp_path / "usage.json")
+    t0 = _t.monotonic()
+    g.extract("a", "md")
+    g.extract("b", "md")
+    assert _t.monotonic() - t0 >= 0.3
+    usage = json.loads((tmp_path / "usage.json").read_text())
+    assert sum(usage[next(iter(usage))].values()) == 2

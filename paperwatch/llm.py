@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from .ingest import scan_injection
@@ -68,7 +70,8 @@ def _with_retry(fn):
 
 
 class GeminiLLM:
-    def __init__(self, model: str, fast_model: str, api_key: str, topics: list[str], client=None):
+    def __init__(self, model: str, fast_model: str, api_key: str, topics: list[str], client=None,
+                 min_interval_s: float = 0.0, usage_path=None):
         from google import genai
         from google.genai import types
 
@@ -76,6 +79,29 @@ class GeminiLLM:
         self.client = client or genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
         self.model, self.fast_model, self.topics = model, fast_model, topics
         self.contents: list = []
+        self.min_interval_s = min_interval_s  # free tier: keep under the per-minute request limit
+        self.usage_path = usage_path
+        self._last_call = 0.0
+        self._lock = threading.Lock()
+
+    def _call(self, model: str, **kwargs):
+        """One API request: paced to respect per-minute limits and counted per day and model."""
+        with self._lock:
+            wait = self.min_interval_s - (time.monotonic() - self._last_call)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_call = time.monotonic()
+            if self.usage_path:
+                path = Path(self.usage_path)
+                try:
+                    usage = json.loads(path.read_text(encoding="utf-8"))
+                except (FileNotFoundError, json.JSONDecodeError):
+                    usage = {}
+                day = usage.setdefault(date.today().isoformat(), {})
+                day[model] = day.get(model, 0) + 1
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(usage, indent=1), encoding="utf-8")
+        return self.client.models.generate_content(model=model, **kwargs)
 
     def start(self, system: str, user: str, tool_specs: dict[str, dict]) -> None:
         t = self.types
@@ -88,8 +114,7 @@ class GeminiLLM:
         self._step = 0
 
     def step(self) -> StepResult:
-        resp = _with_retry(lambda: self.client.models.generate_content(
-            model=self.model, contents=self.contents, config=self.config))
+        resp = _with_retry(lambda: self._call(self.model, contents=self.contents, config=self.config))
         self._step += 1
         content = resp.candidates[0].content if resp.candidates else None
         if content is not None:
@@ -120,8 +145,8 @@ class GeminiLLM:
         config = t.GenerateContentConfig(
             system_instruction=system,
             temperature=0, response_mime_type="application/json", response_json_schema=EXTRACT_SCHEMA)
-        resp = _with_retry(lambda: self.client.models.generate_content(
-            model=self.fast_model, contents=f"Document type: {kind}\n{wrap_untrusted(text)}", config=config))
+        resp = _with_retry(lambda: self._call(
+            self.fast_model, contents=f"Document type: {kind}\n{wrap_untrusted(text)}", config=config))
         try:
             data = json.loads(resp.text or "{}")
         except json.JSONDecodeError:

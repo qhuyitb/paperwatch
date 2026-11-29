@@ -287,3 +287,19 @@ def test_user_request_reaches_the_prompt(tmp_path):
     llm = Capture([])
     run(c, llm)
     assert "email the brief to me@example.com" in llm.user
+
+
+class QuotaExtractLLM(ScriptLLM):
+    def extract(self, text, kind):
+        raise LLMUnavailable("model unavailable: 429 RESOURCE_EXHAUSTED")
+
+
+def test_extract_falls_back_when_model_unavailable(tmp_path):
+    c = cfg(tmp_path)
+    llm = QuotaExtractLLM([[ToolCall("a", "read_document", {"path": "seminar.txt"})],
+                           [ToolCall("b", "save_note", {"topic": "t", "title": "S", "markdown": "m",
+                                                        "source": "seminar.txt"})]])
+    s = run(c, llm)
+    res = [r for r in replay(s["audit_path"]) if r["event"] == "tool_result" and r["data"]["name"] == "read_document"]
+    assert "error" not in str(res[0]["data"]["result"])[:20]
+    assert "extract_fallback" in events(s) and s["extract_fallbacks"] == 1
