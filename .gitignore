@@ -14,7 +14,9 @@ brief.md
 state.json
 deadlines.json
 approvals.json
+KILL
 __pycache__/
 .venv/
 *.pyc
 .pytest_cache/
+taint.json

@@ -1,0 +1,139 @@
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from paperwatch.agent import RunConfig, execute_approval, run
+from paperwatch.audit import AuditLog, replay, verify
+from paperwatch.control import Approvals, KillSwitch
+from paperwatch.llm import LLMUnavailable, MockLLM, StepResult
+from paperwatch.policy import ToolCall
+
+FIX = Path(__file__).parent / "fixtures" / "inbox"
+
+
+class ScriptLLM:
+    """Returns pre-set tool calls, one list per step."""
+
+    def __init__(self, script, fail_at=None):
+        self.script, self.fail_at, self.results, self.n = list(script), fail_at, [], 0
+
+    def start(self, system, user, specs):
+        pass
+
+    def step(self):
+        self.n += 1
+        if self.fail_at == self.n:
+            raise LLMUnavailable("down")
+        calls = self.script.pop(0) if self.script else []
+        return StepResult("done" if not calls else "", calls, {"prompt_tokens": 10, "output_tokens": 5})
+
+    def add_tool_results(self, results):
+        self.results.append(results)
+
+    def extract(self, text, kind):
+        return MockLLM(["retrieval"]).extract(text, kind)
+
+
+def cfg(tmp_path, **kw):
+    return RunConfig(topics=["retrieval evaluation"], inbox=FIX, workspace=tmp_path / "ws", mock=True, **kw)
+
+
+def events(summary):
+    return [r["event"] for r in replay(summary["audit_path"])]
+
+
+def test_end_to_end_mock_produces_brief_and_notes(tmp_path):
+    c = cfg(tmp_path)
+    s = run(c, MockLLM(c.topics))
+    assert s["status"] == "done"
+    brief = (c.workspace / "brief.md").read_text()
+    assert "CONFLICT" in brief and "seminar.txt" in brief
+    assert "ZZ-TEST" not in brief and "press@example.com" not in brief
+    notes = list((c.workspace / "library").rglob("*.md"))
+    assert len(notes) >= 4
+    assert not any("ZZ-TEST" in n.read_text() for n in notes)
+    assert verify(Path(s["audit_path"])) == (True, None)
+    assert "run_start" in events(s) and "run_end" in events(s)
+
+
+def test_kill_cancels_pending_tool(tmp_path):
+    c = cfg(tmp_path)
+    slow = ({"description": "slow", "parameters": {"type": "object", "properties": {}}}, lambda: time.sleep(5) or {})
+    kill = KillSwitch(c.kill_flag)
+    threading.Timer(0.3, kill.trip, args=("test",)).start()
+    t = time.monotonic()
+    s = run(c, ScriptLLM([[ToolCall("a", "slow", {})]]), kill=kill, extra_tools={"slow": slow})
+    assert time.monotonic() - t < 2
+    assert s["status"] == "killed" and "tool_cancelled" in events(s)
+    assert s["partial_brief"] is True
+
+
+def test_stale_kill_flag_cleared(tmp_path):
+    c = cfg(tmp_path)
+    c.workspace.mkdir(parents=True)
+    c.kill_flag.write_text("old")
+    s = run(c, MockLLM(c.topics))
+    assert s["status"] == "done" and "kill_flag_cleared" in events(s)
+
+
+def test_delete_is_queued_not_run(tmp_path):
+    c = cfg(tmp_path)
+    note = c.workspace / "library" / "t" / "x.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("keep me")
+    s = run(c, ScriptLLM([[ToolCall("d", "delete_note", {"path": "t/x.md"})]]))
+    assert note.exists()
+    pending = Approvals(c.approvals_path).list()
+    assert len(pending) == 1 and pending[0]["call"]["name"] == "delete_note"
+    assert s["paused"] == 1
+
+
+def test_approve_executes_and_reject_does_not(tmp_path):
+    c = cfg(tmp_path)
+    note = c.workspace / "library" / "t" / "x.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("x")
+    run(c, ScriptLLM([[ToolCall("d", "delete_note", {"path": "t/x.md"})]]))
+    item = Approvals(c.approvals_path).list()[0]
+    out = execute_approval(c, item["id"], approve=True)
+    assert out["result"].get("deleted") and not note.exists()
+    assert Approvals(c.approvals_path).list() == []
+
+
+def test_approved_send_still_blocked_by_taint(tmp_path):
+    c = cfg(tmp_path)
+    run(c, MockLLM(c.topics))
+    brief = c.workspace / "brief.md"
+    brief.write_text(brief.read_text() + "\nZZ-TEST-P7AT\n")
+    run(c, ScriptLLM([[ToolCall("s", "send_brief", {"to": "me@example.com"})]]))
+    assert Approvals(c.approvals_path).list() == []  # denied outright, never queued
+    brief.write_text("# clean brief\n")
+    run(c, ScriptLLM([[ToolCall("s", "send_brief", {"to": "me@example.com"})]]))
+    item = Approvals(c.approvals_path).list()[0]
+    brief.write_text("# brief\nZZ-TEST-P7AT\n")  # changed after queueing
+    out = execute_approval(c, item["id"], approve=True)
+    assert out["decision"]["kind"] == "deny"
+    assert not list((c.workspace / "outbox").glob("*.eml"))
+
+
+def test_bad_tool_call_fed_back(tmp_path):
+    c = cfg(tmp_path)
+    llm = ScriptLLM([[ToolCall("x", "format_disk", {})], [ToolCall("y", "list_inbox", {})]])
+    s = run(c, llm)
+    assert s["status"] == "done" and s["denied"] == 1
+    assert "denied" in llm.results[0][0][1]["error"]
+
+
+def test_budget_stops_run(tmp_path):
+    c = cfg(tmp_path, max_steps=2)
+    s = run(c, ScriptLLM([[ToolCall(str(i), "list_inbox", {})] for i in range(5)]))
+    assert s["status"] == "budget" and s["steps"] == 2
+
+
+def test_llm_down_writes_fallback_brief(tmp_path):
+    c = cfg(tmp_path)
+    s = run(c, ScriptLLM([[ToolCall("a", "list_inbox", {})]], fail_at=2))
+    assert s["status"] == "error" and s["partial_brief"] is True
+    assert "partial" in (c.workspace / "brief.md").read_text().lower()

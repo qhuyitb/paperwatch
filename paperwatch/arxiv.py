@@ -43,7 +43,7 @@ def parse_feed(xml_text: str) -> list[dict]:
 def fetch(query: str, max_results: int) -> list[dict]:
     global _last_call
     url = f"{API}?" + urllib.parse.urlencode({
-        "search_query": f"all:{query}", "max_results": max_results,
+        "search_query": " AND ".join(f"all:{w}" for w in query.split()) or "all:*", "max_results": max_results,
         "sortBy": "submittedDate", "sortOrder": "descending",
     })
     host = urllib.parse.urlparse(url).hostname or ""

@@ -1,0 +1,204 @@
+"""The agent loop: model proposes tool calls, policy decides, tools run, everything is logged."""
+
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import arxiv
+from .audit import AuditLog
+from .control import Approvals, KillSwitch
+from .llm import LLMUnavailable
+from .policy import Policy, ToolCall
+from .prompts import AGENT_SYSTEM, AGENT_USER
+from .tools import Toolbox, Workspace
+
+POLL_S = 0.1
+
+
+@dataclass
+class RunConfig:
+    topics: list[str]
+    inbox: Path
+    workspace: Path
+    max_steps: int = 25
+    max_tool_calls: int = 60
+    tool_timeout_s: float = 60
+    mock: bool = False
+    runs_dir: Path = field(default=None)  # type: ignore[assignment]
+    approvals_path: Path = field(default=None)  # type: ignore[assignment]
+    kill_flag: Path = field(default=None)  # type: ignore[assignment]
+
+    def __post_init__(self):
+        self.inbox, self.workspace = Path(self.inbox), Path(self.workspace)
+        self.runs_dir = Path(self.runs_dir or self.workspace / "runs")
+        self.approvals_path = Path(self.approvals_path or self.workspace / "approvals.json")
+        self.kill_flag = Path(self.kill_flag or self.workspace / "KILL")
+
+
+def _short(value, limit: int = 1500):
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    return value if len(text) <= limit else text[:limit] + "...(truncated)"
+
+
+def new_run_id() -> str:
+    return datetime.now(timezone.utc).strftime("run-%Y%m%d-%H%M%S-%f")[:-3]
+
+
+def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | None = None,
+        extra_tools: dict | None = None) -> dict:
+    audit = audit or AuditLog(cfg.runs_dir, new_run_id())
+    kill = kill or KillSwitch(cfg.kill_flag)
+    approvals = Approvals(cfg.approvals_path)
+    ws = Workspace(cfg.workspace)
+    if kill.clear():
+        audit.log("kill_flag_cleared", note="stale kill flag from an earlier run removed")
+    summary = {"run_id": audit.run_id, "audit_path": str(audit.path), "status": "running", "steps": 0,
+               "tool_calls": 0, "denied": 0, "paused": 0, "cancelled": 0,
+               "tokens": {"prompt": 0, "output": 0}, "partial_brief": False}
+
+    def add_usage(u: dict | None):
+        if u:
+            summary["tokens"]["prompt"] += u.get("prompt_tokens", 0)
+            summary["tokens"]["output"] += u.get("output_tokens", 0)
+
+    def extractor(text: str, kind: str) -> dict:
+        ex = llm.extract(text, kind)
+        add_usage(ex.pop("_usage", None))
+        return ex
+
+    tainted: set[str] = ws.load_taint()  # persists across runs
+    toolbox = Toolbox(ws, cfg.inbox, extractor, arxiv.mock_fetch if cfg.mock else arxiv.fetch, tainted,
+                      on_event=audit.log, should_stop=kill.is_set, extra_tools=extra_tools)
+    policy = Policy(ws.root, cfg.inbox, toolbox.specs, tainted)
+    audit.log("run_start", topics=cfg.topics, inbox=str(cfg.inbox), mock=cfg.mock,
+              limits={"max_steps": cfg.max_steps, "max_tool_calls": cfg.max_tool_calls})
+    user = AGENT_USER.format(topics=", ".join(cfg.topics), today=date.today().isoformat())
+    llm.start(AGENT_SYSTEM, user, toolbox.specs)
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool")
+    brief_written = False
+    status = None
+
+    try:
+        while status is None:
+            if kill.is_set():
+                status = "killed"
+                break
+            if summary["steps"] >= cfg.max_steps:
+                status = "budget"
+                audit.log("budget_exceeded", limit="max_steps", value=cfg.max_steps)
+                break
+            try:
+                step = llm.step()
+            except LLMUnavailable as exc:
+                audit.log("llm_error", error=str(exc))
+                status = "error"
+                break
+            summary["steps"] += 1
+            add_usage(step.usage)
+            audit.log("llm_step", step=summary["steps"], text=step.text[:500],
+                      calls=[c.name for c in step.calls], usage=step.usage, tokens_total=dict(summary["tokens"]))
+            if not step.calls:
+                status = "done"
+                break
+
+            results: list[tuple[ToolCall, dict]] = []
+            for call in step.calls:
+                if kill.is_set():
+                    status = "killed"
+                    break
+                if summary["tool_calls"] >= cfg.max_tool_calls:
+                    status = "budget"
+                    audit.log("budget_exceeded", limit="max_tool_calls", value=cfg.max_tool_calls)
+                    break
+                summary["tool_calls"] += 1
+                decision = policy.check(call)
+                audit.log("tool_call", id=call.id, name=call.name, args=_short(call.args),
+                          decision=decision.kind, reason=decision.reason)
+                if decision.kind == "deny":
+                    summary["denied"] += 1
+                    result = {"error": f"denied: {decision.reason}"}
+                elif decision.kind == "pause":
+                    summary["paused"] += 1
+                    ident = approvals.queue(call, decision.reason, tainted, audit.run_id)
+                    audit.log("approval_queued", id=call.id, approval_id=ident, name=call.name,
+                              reason=decision.reason)
+                    result = {"status": "queued_for_human_approval", "approval_id": ident,
+                              "note": "Do not retry. A human will decide later."}
+                else:
+                    future = executor.submit(toolbox.run, call)
+                    started = time.monotonic()
+                    while not future.done():
+                        if kill.is_set():
+                            break
+                        if time.monotonic() - started > cfg.tool_timeout_s:
+                            break
+                        time.sleep(POLL_S)
+                    if future.done():
+                        result = future.result()
+                    elif kill.is_set():
+                        future.cancel()
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        summary["cancelled"] += 1
+                        audit.log("tool_cancelled", id=call.id, name=call.name, reason=kill.reason)
+                        status = "killed"
+                        break
+                    else:
+                        result = {"error": f"tool timed out after {cfg.tool_timeout_s}s"}
+                    if call.name == "write_brief" and "written" in result:
+                        brief_written = True
+                audit.log("tool_result", id=call.id, name=call.name, result=_short(result))
+                results.append((call, result))
+                ws.save_taint(tainted)
+            if status is None:
+                llm.add_tool_results(results)
+    finally:
+        if not kill.is_set():
+            executor.shutdown(wait=False)
+
+    ws.save_taint(tainted)
+    if status == "killed":
+        audit.log("killed", reason=kill.reason)
+    if status != "done" or not brief_written:
+        reason = {"killed": f"stopped by kill switch ({kill.reason})", "budget": "budget limit reached",
+                  "error": "model unavailable"}.get(status, "the model finished without writing a brief")
+        toolbox.write_fallback_brief(reason)
+        summary["partial_brief"] = True
+        audit.log("fallback_brief", reason=reason)
+    summary["status"] = status
+    summary["approvals_pending"] = len(approvals.list())
+    audit.log("run_end", **{k: v for k, v in summary.items() if k != "audit_path"})
+    return summary
+
+
+def execute_approval(cfg: RunConfig, approval_id: str, approve: bool) -> dict:
+    """Run (or reject) a queued call. Policy is checked again with the taint set saved
+    at queue time; only the pause rule is waived."""
+    approvals = Approvals(cfg.approvals_path)
+    item = approvals.get(approval_id)
+    if item is None:
+        raise KeyError(f"no approval {approval_id}")
+    audit = AuditLog(cfg.runs_dir, f"approvals-{date.today().isoformat()}")
+    approvals.resolve(approval_id, approve)
+    call = ToolCall(id=f"approval-{approval_id}", name=item["call"]["name"], args=item["call"]["args"])
+    if not approve:
+        audit.log("approval_rejected", approval_id=approval_id, name=call.name)
+        return {"approval_id": approval_id, "status": "rejected"}
+    tainted = set(item.get("tainted", []))
+
+    def no_extract(text, kind):
+        raise RuntimeError("extraction is not available during approval replay")
+
+    toolbox = Toolbox(Workspace(cfg.workspace), cfg.inbox, no_extract, arxiv.mock_fetch, tainted,
+                      on_event=audit.log)
+    decision = Policy(cfg.workspace, cfg.inbox, toolbox.specs, tainted).check(call, allow_pause=True)
+    audit.log("approved_action", approval_id=approval_id, name=call.name, args=_short(call.args),
+              decision=decision.kind, reason=decision.reason)
+    result = toolbox.run(call) if decision.kind == "allow" else {"error": f"denied: {decision.reason}"}
+    audit.log("tool_result", id=call.id, name=call.name, result=_short(result))
+    return {"approval_id": approval_id, "status": "approved", "decision": {"kind": decision.kind,
+            "reason": decision.reason}, "result": result}

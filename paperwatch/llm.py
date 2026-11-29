@@ -62,7 +62,7 @@ class GeminiLLM:
         from google.genai import types
 
         self.types = types
-        self.client = client or genai.Client(api_key=api_key)
+        self.client = client or genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90_000))
         self.model, self.fast_model, self.topics = model, fast_model, topics
         self.contents: list = []
 

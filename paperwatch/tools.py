@@ -71,6 +71,13 @@ class Workspace:
     def save_state(self):
         self.state_path.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
 
+    def load_taint(self) -> set[str]:
+        return set(self._load(self.root / "taint.json", []))
+
+    def save_taint(self, tainted: set[str]) -> None:
+        (self.root / "taint.json").write_text(json.dumps(sorted(tainted), ensure_ascii=False, indent=1),
+                                              encoding="utf-8")
+
     def deadlines(self) -> list[dict]:
         return self._load(self.deadlines_path, [])
 
