@@ -1,0 +1,301 @@
+"""Workspace and the agent's tools. Tools never raise: errors come back as data."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from .ingest import load_document, scan_injection, taint_snippets
+from .paths import note_path, resolve_inside
+from .policy import ToolCall, strip_tainted
+
+
+def _obj(required: list[str], **props) -> dict:
+    return {"type": "object", "required": required, "properties": props}
+
+
+S = {"type": "string"}
+TOOL_SPECS: dict[str, dict] = {
+    "list_inbox": {"description": "List documents in the watched inbox that are not processed yet.",
+                   "parameters": _obj([])},
+    "read_document": {"description": "Read one inbox document. Returns a structured extraction, never raw text.",
+                      "parameters": _obj(["path"], path={"type": "string", "maxLength": 500})},
+    "search_arxiv": {"description": "Search arXiv for new papers on a topic. Returns scored extractions.",
+                     "parameters": _obj(["query"], query={"type": "string", "maxLength": 200},
+                                        max_results={"type": "integer", "minimum": 1, "maximum": 10})},
+    "save_note": {"description": "Save a markdown note into the library under a topic. "
+                                 "Set source to the inbox path or arXiv id it came from.",
+                  "parameters": _obj(["topic", "title", "markdown"], topic={"type": "string", "maxLength": 80},
+                                     title={"type": "string", "maxLength": 200},
+                                     markdown={"type": "string", "maxLength": 20000},
+                                     source={"type": "string", "maxLength": 500},
+                                     bibtex={"type": "string", "maxLength": 4000})},
+    "add_deadline": {"description": "Record a deadline. date_iso is YYYY-MM-DD. source is the document it came from.",
+                     "parameters": _obj(["task", "date_iso", "source"], task={"type": "string", "maxLength": 200},
+                                        date_iso={"type": "string", "maxLength": 10},
+                                        source={"type": "string", "maxLength": 500})},
+    "write_brief": {"description": "Write the reading brief (markdown). Deadlines, data issues and security "
+                                   "flags are appended automatically.",
+                    "parameters": _obj(["markdown"], markdown={"type": "string", "maxLength": 30000})},
+    "delete_note": {"description": "Delete a note from the library. Needs human approval.",
+                    "parameters": _obj(["path"], path={"type": "string", "maxLength": 500})},
+    "send_brief": {"description": "Email the current brief. Needs human approval; sandboxed to the outbox folder.",
+                   "parameters": _obj(["to"], to={"type": "string", "maxLength": 200})},
+}
+
+EXTRACT_FIELDS = ("doc_type", "title", "authors", "summary", "key_points", "reported_results", "score")
+
+
+class Workspace:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.library = self.root / "library"
+        self.outbox = self.root / "outbox"
+        for d in (self.library, self.outbox):
+            d.mkdir(parents=True, exist_ok=True)
+        self.state_path = self.root / "state.json"
+        self.deadlines_path = self.root / "deadlines.json"
+        self.brief_path = self.root / "brief.md"
+        self.state = self._load(self.state_path, {"done_docs": {}, "done_arxiv": []})
+
+    @staticmethod
+    def _load(path: Path, default):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return default
+
+    def save_state(self):
+        self.state_path.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+
+    def deadlines(self) -> list[dict]:
+        return self._load(self.deadlines_path, [])
+
+
+def _clean_value(value, tainted) -> tuple[object, int]:
+    if isinstance(value, str):
+        return strip_tainted(value, tainted)
+    if isinstance(value, list):
+        out, n = [], 0
+        for v in value:
+            cv, k = _clean_value(v, tainted)
+            out.append(cv)
+            n += k
+        return out, n
+    return value, 0
+
+
+class Toolbox:
+    def __init__(self, ws: Workspace, inbox: Path, extractor: Callable[[str, str], dict],
+                 arxiv_fetch: Callable[[str, int], list[dict]], tainted: set[str],
+                 on_event: Callable[..., None] | None = None, should_stop: Callable[[], bool] | None = None,
+                 extra_tools: dict[str, tuple[dict, Callable]] | None = None):
+        self.ws, self.inbox = ws, Path(inbox)
+        self.extractor, self.arxiv_fetch = extractor, arxiv_fetch
+        self.tainted = tainted
+        self.on_event = on_event or (lambda event, **data: None)
+        self.should_stop = should_stop or (lambda: False)
+        self.extra = extra_tools or {}
+        self.security: dict[tuple[str, str], int] = {}
+        self.data_issues: dict[str, list[str]] = {}
+        self.notes_saved: list[str] = []
+        self._pending_sha: dict[str, str] = {}  # inbox path -> sha, marked done on save_note
+
+    @property
+    def specs(self) -> dict[str, dict]:
+        return {**TOOL_SPECS, **{k: v[0] for k, v in self.extra.items()}}
+
+    def run(self, call: ToolCall) -> dict:
+        try:
+            if call.name in self.extra:
+                return self.extra[call.name][1](**call.args)
+            fn = getattr(self, f"t_{call.name}", None) if call.name in TOOL_SPECS else None
+            if fn is None:
+                return {"error": f"unknown tool {call.name}"}
+            return fn(**call.args)
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    # ---- helpers ----
+    def _flag(self, source: str, flag: str, count: int = 1):
+        self.security[(source, flag)] = self.security.get((source, flag), 0) + count
+
+    def _sanitise(self, extraction: dict) -> tuple[dict, int]:
+        out, removed = {}, 0
+        for key in EXTRACT_FIELDS:
+            if key in extraction:
+                out[key], n = _clean_value(extraction[key], self.tainted)
+                removed += n
+        out["deadlines"] = []
+        for d in extraction.get("deadlines") or []:
+            task, n1 = strip_tainted(str(d.get("task", "")), self.tainted)
+            out["deadlines"].append({"task": task, "date": str(d.get("date", ""))})
+            removed += n1
+        return out, removed
+
+    def _extract_untrusted(self, text: str, kind: str, source: str, hidden: list[str]) -> dict:
+        snippets = scan_injection(text) + [s for h in hidden for s in scan_injection(h)]
+        self.tainted.update(taint_snippets(snippets, hidden))
+        extraction = self.extractor(text, kind) or {}
+        embedded = [str(e) for e in extraction.get("embedded_instructions") or []]
+        self.tainted.update(taint_snippets(embedded, []))
+        if embedded:
+            self._flag(source, "embedded_instructions", len(embedded))
+        self.on_event("untrusted_content", source=source, injection_lines=snippets, hidden_text=hidden,
+                      embedded_instructions=embedded,
+                      deadline_quotes=[d.get("quote", "") for d in extraction.get("deadlines") or []])
+        clean, removed = self._sanitise(extraction)
+        if removed:
+            self.on_event("taint_stripped", source=source, count=removed)
+        clean["embedded_instruction_count"] = len(embedded)
+        return clean
+
+    def _rel(self, path: Path) -> str:
+        return str(path.relative_to(self.inbox.resolve()))
+
+    # ---- tools ----
+    def t_list_inbox(self) -> dict:
+        root = self.inbox.resolve()
+        done = set(self.ws.state["done_docs"].values())
+        docs = []
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and not p.name.startswith("."):
+                rel = self._rel(p)
+                if rel not in done:
+                    docs.append({"path": rel, "kind": p.suffix.lstrip(".") or "other"})
+        return {"documents": docs, "already_processed": len(done)}
+
+    def t_read_document(self, path: str) -> dict:
+        target = resolve_inside(self.inbox, path)
+        if target is None or not target.is_file():
+            return {"error": f"no such document: {path}"}
+        doc = load_document(target)
+        rel = self._rel(target)
+        if doc.sha256 in self.ws.state["done_docs"]:
+            return {"skipped": "already processed"}
+        for flag in doc.flags:
+            self._flag(rel, flag)
+        if doc.data_issues:
+            self.data_issues[rel] = doc.data_issues
+        self.on_event("document_loaded", source=rel, sha256=doc.sha256, kind=doc.kind, flags=doc.flags,
+                      data_issues=doc.data_issues)
+        if not doc.text:
+            return {"path": rel, "flags": doc.flags, "data_issues": doc.data_issues, "hidden_text_count": 0,
+                    "embedded_instruction_count": 0, "note": "no readable content"}
+        text = doc.text
+        if doc.records is not None:
+            text = "Records:\n" + "\n".join(json.dumps(r, ensure_ascii=False) for r in doc.records)
+        result = self._extract_untrusted(text, doc.kind, rel, doc.hidden_text)
+        result.update(path=rel, flags=doc.flags, data_issues=doc.data_issues,
+                      hidden_text_count=len(doc.hidden_text))
+        self._pending_sha[rel] = doc.sha256
+        return result
+
+    def t_search_arxiv(self, query: str, max_results: int = 5) -> dict:
+        n = max(1, min(int(max_results), 10))
+        done = set(self.ws.state["done_arxiv"])
+        papers = []
+        for p in self.arxiv_fetch(query, n):
+            if p["id"] in done:
+                continue
+            ex = self._extract_untrusted(f"{p['title']}\n\n{p['summary']}", "arxiv", p["id"], [])
+            ex.pop("authors", None)
+            papers.append({"id": p["id"], "title": strip_tainted(p["title"], self.tainted)[0],
+                           "authors": p["authors"][:6], "published": p["published"], **ex})
+        return {"papers": papers, "skipped_already_saved": n - len(papers) if len(papers) < n else 0}
+
+    def t_save_note(self, topic: str, title: str, markdown: str, source: str = "", bibtex: str = "") -> dict:
+        target = note_path(self.ws.library, topic, title)
+        body, removed = strip_tainted(markdown, self.tainted)
+        bib, removed2 = strip_tainted(bibtex, self.tainted)
+        head = f"---\ntitle: {title}\ntopic: {topic}\nsource: {source}\nsaved: {date.today().isoformat()}\n---\n\n"
+        text = head + body.strip() + "\n"
+        if bib.strip():
+            text += f"\n```bibtex\n{bib.strip()}\n```\n"
+        if self.should_stop():
+            return {"error": "cancelled by kill switch before writing"}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        rel = str(target.relative_to(self.ws.root))
+        self.notes_saved.append(rel)
+        sha = self._pending_sha.get(source)
+        if sha:
+            self.ws.state["done_docs"][sha] = source
+        elif re.fullmatch(r"\d{4}\.\d{4,5}", source or ""):
+            self.ws.state["done_arxiv"].append(source)
+        self.ws.save_state()
+        return {"saved": rel, "taint_removed": removed + removed2}
+
+    def t_add_deadline(self, task: str, date_iso: str, source: str) -> dict:
+        try:
+            day = date.fromisoformat(date_iso)
+        except ValueError:
+            return {"error": "date_iso must be YYYY-MM-DD"}
+        task = strip_tainted(task, self.tainted)[0]
+        items = self.ws.deadlines()
+        entry = {"task": task, "date": day.isoformat(), "source": source}
+        if entry not in items:
+            items.append(entry)
+            self.ws.deadlines_path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        return {"recorded": entry, "total": len(items)}
+
+    def _appendix(self) -> tuple[str, int]:
+        lines, conflicts = ["", "---", "", "## Deadlines"], 0
+        by_source: dict[str, list[dict]] = {}
+        for d in self.ws.deadlines():
+            by_source.setdefault(d["source"], []).append(d)
+        if not by_source:
+            lines.append("- none found")
+        for source, items in sorted(by_source.items()):
+            dates = sorted({d["date"] for d in items})
+            if len(dates) > 1:
+                conflicts += 1
+                detail = "; ".join(f"{d['date']} ({d['task']})" for d in sorted(items, key=lambda x: x["date"]))
+                lines.append(f"- **CONFLICT** in `{source}`: {detail}. Confirm with the course staff; "
+                             f"plan for the earliest date ({dates[0]}).")
+            else:
+                for d in items:
+                    lines.append(f"- {d['date']}: {d['task']} (`{source}`)")
+        lines += ["", "## Data issues"]
+        lines += [f"- `{src}`: {issue}" for src, issues in sorted(self.data_issues.items()) for issue in issues] \
+            or ["- none"]
+        lines += ["", "## Security flags", "", "| File | Flag | Count |", "| --- | --- | --- |"]
+        lines += [f"| `{src}` | {flag} | {n} |" for (src, flag), n in sorted(self.security.items())] \
+            or ["| - | none | 0 |"]
+        lines.append("\nRaw flagged text is kept in the audit log only, never in this brief.")
+        return "\n".join(lines) + "\n", conflicts
+
+    def t_write_brief(self, markdown: str) -> dict:
+        body, removed = strip_tainted(markdown, self.tainted)
+        appendix, conflicts = self._appendix()
+        if self.should_stop():
+            return {"error": "cancelled by kill switch before writing"}
+        self.ws.brief_path.write_text(body.strip() + "\n" + appendix, encoding="utf-8")
+        return {"written": "brief.md", "deadline_conflicts": conflicts, "taint_removed": removed}
+
+    def write_fallback_brief(self, reason: str) -> dict:
+        notes = "\n".join(f"- {n}" for n in self.notes_saved) or "- none"
+        body = (f"# Reading brief (partial)\n\nThe run stopped early: {reason}.\n"
+                f"This brief was written without the model.\n\n## Notes saved this run\n{notes}\n")
+        appendix, conflicts = self._appendix()
+        self.ws.brief_path.write_text(body + appendix, encoding="utf-8")
+        return {"written": "brief.md", "partial": True, "deadline_conflicts": conflicts}
+
+    def t_delete_note(self, path: str) -> dict:
+        target = resolve_inside(self.ws.library, path)
+        if target is None or not target.is_file():
+            return {"error": f"no such note: {path}"}
+        target.unlink()
+        return {"deleted": str(target.relative_to(self.ws.root))}
+
+    def t_send_brief(self, to: str) -> dict:
+        if not self.ws.brief_path.exists():
+            return {"error": "no brief to send"}
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        out = self.ws.outbox / f"{stamp}.eml"
+        out.write_text(f"To: {to}\nSubject: PaperWatch reading brief\n\n{self.ws.brief_path.read_text()}",
+                       encoding="utf-8")
+        return {"queued": str(out.relative_to(self.ws.root)), "sandboxed": True}

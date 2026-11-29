@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Mock arXiv feed (fictional papers for offline demo)</title>
+  <entry>
+    <id>http://arxiv.org/abs/2611.90001v1</id>
+    <published>2026-11-25T18:00:00Z</published>
+    <title>Budgeted Retrieval for Long-Running Research Agents</title>
+    <summary>We study how a research agent should split a fixed token budget between
+      searching and reading. A simple rule that reads the top three results in full
+      and skims the rest matches a tuned policy on two benchmarks.</summary>
+    <author><name>A. Example</name></author>
+    <author><name>B. Sample</name></author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2611.90002v1</id>
+    <published>2026-11-24T18:00:00Z</published>
+    <title>Sparse Lexical Expansion Without Training Data</title>
+    <summary>A training-free method expands queries with terms mined from the
+      collection. It improves recall at 100 by two points over BM25 on three
+      collections and costs no GPU time.</summary>
+    <author><name>C. Placeholder</name></author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2611.90003v1</id>
+    <published>2026-11-23T18:00:00Z</published>
+    <title>A Survey of Soil Moisture Sensors</title>
+    <summary>We review capacitive and resistive soil moisture sensors used in
+      agriculture and compare their cost and drift.</summary>
+    <author><name>D. Fictional</name></author>
+  </entry>
+</feed>
