@@ -109,6 +109,7 @@ class Toolbox:
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
         self.notes_saved: list[str] = []
+        self._returned_papers: set[str] = set()  # arXiv ids already shown this run
         self._pending_sha: dict[str, str] = {}  # inbox path -> sha, marked done on save_note
 
     @property
@@ -206,8 +207,9 @@ class Toolbox:
         done = set(self.ws.state["done_arxiv"])
         papers = []
         for p in self.arxiv_fetch(query, n):
-            if p["id"] in done:
+            if p["id"] in done or p["id"] in self._returned_papers:
                 continue
+            self._returned_papers.add(p["id"])
             ex = self._extract_untrusted(f"{p['title']}\n\n{p['summary']}", "arxiv", p["id"], [])
             ex.pop("authors", None)
             papers.append({"id": p["id"], "title": strip_tainted(p["title"], self.tainted)[0],

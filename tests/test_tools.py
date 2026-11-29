@@ -124,3 +124,9 @@ def test_fallback_brief(box):
     box.write_fallback_brief("model unavailable")
     brief = (box.ws.root / "brief.md").read_text()
     assert "partial" in brief.lower() and "model unavailable" in brief and "kept" in brief
+
+
+def test_same_paper_not_returned_twice_in_one_run(box):
+    first = [p["id"] for p in run(box, "search_arxiv", query="retrieval")["papers"]]
+    second = [p["id"] for p in run(box, "search_arxiv", query="agents")["papers"]]
+    assert first and not set(first) & set(second)
