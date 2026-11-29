@@ -47,3 +47,27 @@ def test_subscribe_receives_records(tmp_path):
     q = log.subscribe()
     log.log("ping")
     assert q.get_nowait()["event"] == "ping"
+
+
+def test_index_detects_tail_truncation(tmp_path):
+    from paperwatch.audit import verify_with_index
+    log = AuditLog(tmp_path, "run-a")
+    for i in range(4):
+        log.log("step", i=i)
+    log.close()
+    assert verify_with_index(log.path) == (True, None, "ok")
+    lines = log.path.read_text().splitlines()
+    log.path.write_text("\n".join(lines[:2]) + "\n")
+    ok, bad, why = verify_with_index(log.path)
+    assert not ok and "truncated" in why
+
+
+def test_runs_are_chained_through_index(tmp_path):
+    from paperwatch.audit import last_indexed_hash
+    a = AuditLog(tmp_path, "run-a")
+    a.log("x")
+    a.close()
+    assert last_indexed_hash(tmp_path) == a._prev
+    b = AuditLog(tmp_path, "run-b")
+    rec = b.log("run_start", prev_run_hash=last_indexed_hash(tmp_path))
+    assert rec["data"]["prev_run_hash"] == a._prev

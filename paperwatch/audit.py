@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterator
 
 GENESIS = "0" * 64
+INDEX = "index.jsonl"
 
 
 def _digest(record: dict) -> str:
@@ -30,6 +31,15 @@ class AuditLog:
         self._seq, self._prev = 0, GENESIS
         for rec in replay(self.path):  # resume an existing chain
             self._seq, self._prev = rec["seq"] + 1, rec["hash"]
+
+    def close(self) -> None:
+        """Anchor this log: append its last hash and record count to runs/index.jsonl."""
+        entry = {"run_id": self.run_id, "records": self._seq, "last_hash": self._prev,
+                 "closed": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        with open(self.path.parent / INDEX, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue()
@@ -77,3 +87,31 @@ def verify(path: Path) -> tuple[bool, int | None]:
             return False, seq if isinstance(seq, int) else expected_seq
         prev, expected_seq = rec["hash"], expected_seq + 1
     return True, None
+
+
+
+
+
+def _index_entries(run_dir: Path) -> list[dict]:
+    return list(replay(Path(run_dir) / INDEX))
+
+
+def last_indexed_hash(run_dir: Path) -> str | None:
+    entries = _index_entries(run_dir)
+    return entries[-1]["last_hash"] if entries else None
+
+
+def verify_with_index(path: Path) -> tuple[bool, int | None, str]:
+    """verify() plus a check against the index, which catches records deleted from the end."""
+    path = Path(path)
+    ok, bad = verify(path)
+    if not ok:
+        return False, bad, f"hash chain breaks at seq {bad}"
+    records = list(replay(path))
+    run_id = path.stem
+    entry = next((e for e in reversed(_index_entries(path.parent)) if e["run_id"] == run_id), None)
+    if entry is None:
+        return True, None, "ok (not anchored in index: run still open or index missing)"
+    if len(records) != entry["records"] or (records and records[-1]["hash"] != entry["last_hash"]):
+        return False, len(records), f"log truncated or replaced: index says {entry['records']} records, file has {len(records)}"
+    return True, None, "ok"

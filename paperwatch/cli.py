@@ -8,7 +8,7 @@ import signal
 import sys
 from pathlib import Path
 
-from .audit import replay, verify
+from .audit import replay, verify_with_index
 from .config import ConfigError, load_config, make_llm
 from .control import Approvals, KillSwitch
 
@@ -121,8 +121,8 @@ def cmd_replay(args) -> int:
 def cmd_verify(args) -> int:
     cfg = load_config(args.config)
     path = _resolve_run(cfg, args.run)
-    ok, bad = verify(path)
-    print(f"OK: hash chain intact ({path.name})" if ok else f"TAMPERED: chain breaks at seq {bad} ({path.name})")
+    ok, bad, why = verify_with_index(path)
+    print(f"OK: hash chain intact, {why} ({path.name})" if ok else f"TAMPERED: {why} ({path.name})")
     return 0 if ok else 1
 
 

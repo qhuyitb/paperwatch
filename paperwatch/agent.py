@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from . import arxiv
-from .audit import AuditLog, replay
+from .audit import AuditLog, last_indexed_hash, replay
 from .control import Approvals, KillSwitch, call_hash
 from .llm import LLMUnavailable, heuristic_extract
 from .notify import build_message, send_ntfy
@@ -73,6 +73,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         audit.log("run_refused", reason=kill.reason, hint="run `paperwatch resume` to clear the kill switch")
         summary.update(status="refused", approvals_pending=len(approvals.list()))
         audit.log("run_end", **{k: v for k, v in summary.items() if k != "audit_path"})
+        audit.close()
         return summary
 
     def add_usage(u: dict | None):
@@ -92,7 +93,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                       topics=cfg.topics)
     specs = {k: v for k, v in toolbox.specs.items() if cfg.arxiv or k != "search_arxiv"}
     policy = Policy(ws.root, cfg.inbox, specs, tainted, cfg.allowed_recipients)
-    audit.log("run_start", topics=cfg.topics, inbox=str(cfg.inbox), mock=cfg.mock,
+    audit.log("run_start", prev_run_hash=last_indexed_hash(cfg.runs_dir), topics=cfg.topics,
+              inbox=str(cfg.inbox), mock=cfg.mock,
               limits={"max_steps": cfg.max_steps, "max_tool_calls": cfg.max_tool_calls})
     user = AGENT_USER.format(topics=", ".join(cfg.topics), today=date.today().isoformat())
     if not cfg.arxiv:
@@ -247,6 +249,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         except Exception as exc:  # a failed notification must never fail the run
             audit.log("notification_failed", channel="ntfy", error=f"{type(exc).__name__}: {exc}")
     audit.log("run_end", **{k: v for k, v in summary.items() if k != "audit_path"})
+    audit.close()
     return summary
 
 
