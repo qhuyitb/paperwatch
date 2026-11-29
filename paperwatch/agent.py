@@ -38,6 +38,7 @@ class RunConfig:
     arxiv: bool = True
     allowed_recipients: list[str] = field(default_factory=list)
     notify_ntfy_topic: str = ""
+    request: str = ""  # optional one-off instruction from the student, e.g. "email the brief to me"
     notify_ntfy_server: str = "https://ntfy.sh"
     runs_dir: Path = field(default=None)  # type: ignore[assignment]
     approvals_path: Path = field(default=None)  # type: ignore[assignment]
@@ -99,6 +100,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     user = AGENT_USER.format(topics=", ".join(cfg.topics), today=date.today().isoformat())
     if not cfg.arxiv:
         user += "\narXiv search is disabled for this run: skip step 4."
+    if cfg.request:
+        user += f"\nThe student's request for this run: {cfg.request}"
     llm.start(AGENT_SYSTEM, user, specs)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool")
     brief_written = False

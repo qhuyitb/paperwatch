@@ -277,3 +277,13 @@ def test_watch_runs_repeatedly_and_stops_on_kill(tmp_path):
     out2 = watch(c, lambda: MockLLM(c.topics), every_s=30, max_runs=None, kill=kill)
     assert time.monotonic() - t < 3 and beats is not None
     assert list(replay(c.runs_dir / "watch.jsonl"))[-1]["event"] == "watch_stopped"
+
+
+def test_user_request_reaches_the_prompt(tmp_path):
+    class Capture(ScriptLLM):
+        def start(self, system, user, specs):
+            self.user = user
+    c = cfg(tmp_path, request="email the brief to me@example.com")
+    llm = Capture([])
+    run(c, llm)
+    assert "email the brief to me@example.com" in llm.user
