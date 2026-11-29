@@ -1,3 +1,4 @@
+import re
 import threading
 import time
 from pathlib import Path
@@ -303,3 +304,14 @@ def test_extract_falls_back_when_model_unavailable(tmp_path):
     res = [r for r in replay(s["audit_path"]) if r["event"] == "tool_result" and r["data"]["name"] == "read_document"]
     assert "error" not in str(res[0]["data"]["result"])[:20]
     assert "extract_fallback" in events(s) and s["extract_fallbacks"] == 1
+
+
+def test_topics_inferred_when_empty(tmp_path):
+    c = RunConfig(topics=[], inbox=FIX, workspace=tmp_path / "ws", mock=True)
+    s = run(c, MockLLM([]))
+    ev = [r for r in replay(s["audit_path"]) if r["event"] == "topics_inferred"]
+    assert ev and 1 <= len(ev[0]["data"]["topics"]) <= 3
+    assert all(re.fullmatch(r"[a-z0-9 \-]{3,60}", t) for t in ev[0]["data"]["topics"])
+    assert s["status"] == "done"
+    starts = [r for r in replay(s["audit_path"]) if r["event"] == "run_start"]
+    assert starts[0]["data"]["topics"] == ev[0]["data"]["topics"]

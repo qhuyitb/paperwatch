@@ -215,3 +215,9 @@ def test_read_paper_full_text_with_limit(tmp_path):
         run(b, "read_paper", arxiv_id=f"2611.9000{i + 2}")
     assert "limit" in run(b, "read_paper", arxiv_id="2611.90009")["error"]
     assert "error" in run(b, "read_paper", arxiv_id="../../etc")
+
+
+def test_why_read_and_novelty_pass_through(box):
+    box.extractor = lambda t, k: {**fake_extract(t, k), "novelty": 6, "why_read": "Matches your IR course."}
+    out = run(box, "read_document", path="seminar.txt")
+    assert out["novelty"] == 6 and out["why_read"] == "Matches your IR course."

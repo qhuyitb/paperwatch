@@ -14,7 +14,7 @@ from typing import Any
 
 from .ingest import scan_injection
 from .policy import ToolCall
-from .prompts import EXTRACT_SCHEMA, EXTRACT_SYSTEM
+from .prompts import EXTRACT_SCHEMA, EXTRACT_SYSTEM, TOPICS_SCHEMA, TOPICS_SYSTEM
 
 RETRYABLE = {408, 429, 500, 502, 503, 504}
 ATTEMPTS = 3
@@ -133,6 +133,17 @@ class GeminiLLM:
         t = self.types
         parts = [t.Part.from_function_response(name=c.name, response=r) for c, r in results]
         self.contents.append(t.Content(role="user", parts=parts))
+
+    def suggest_topics(self, excerpts: list[str]) -> list[str]:
+        t = self.types
+        config = t.GenerateContentConfig(system_instruction=TOPICS_SYSTEM, temperature=0,
+                                         response_mime_type="application/json", response_json_schema=TOPICS_SCHEMA)
+        resp = _with_retry(lambda: self._call(self.fast_model, contents=wrap_untrusted("\n---\n".join(excerpts)),
+                                              config=config))
+        try:
+            return list(json.loads(resp.text or "{}").get("topics", []))
+        except json.JSONDecodeError:
+            return []
 
     def nudge(self, text: str) -> None:
         self.contents.append(self.types.Content(role="user", parts=[self.types.Part(text=text)]))
@@ -273,6 +284,10 @@ class MockLLM:
     def extract(self, text: str, kind: str) -> dict:
         return heuristic_extract(text, kind, self.topics)
 
+    def suggest_topics(self, excerpts: list[str]) -> list[str]:
+        self.topics = heuristic_topics(excerpts)
+        return self.topics
+
 
 def heuristic_extract(text: str, kind: str, topics: list[str]) -> dict:
     """Model-free extraction: used by --mock and when the extractor looks hijacked."""
@@ -294,3 +309,20 @@ def heuristic_extract(text: str, kind: str, topics: list[str]) -> dict:
     return {"doc_type": kind, "title": title[:200], "authors": [], "summary": summary,
             "key_points": [s for s in sentences[:3] if s], "reported_results": [], "deadlines": deadlines,
             "embedded_instructions": flagged, "score": score}
+
+
+_STOP = set("""about after also among and are because been being between both but can could does each from have
+into more most must next only other over same should since some such than that their them then there these they
+this those through under until very what when where which while will with within would your week note notes page
+introduction homework session transcript lecture example examples using used""".split())
+
+
+def heuristic_topics(excerpts: list[str]) -> list[str]:
+    """Model-free topic guess: the most frequent content-word pairs in the documents."""
+    counts: dict[str, int] = {}
+    for text in excerpts:
+        words = [w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in _STOP]
+        for a, b in zip(words, words[1:]):
+            counts[f"{a} {b}"] = counts.get(f"{a} {b}", 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [k for k, n in ranked[:3] if n > 1] or [k for k, _ in ranked[:1]]

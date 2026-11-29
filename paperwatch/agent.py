@@ -79,6 +79,11 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         audit.close()
         return summary
 
+    if not cfg.topics:
+        cfg.topics = infer_topics(cfg, llm, audit)
+        if hasattr(llm, "topics"):
+            llm.topics = cfg.topics
+
     def add_usage(u: dict | None):
         if u:
             summary["tokens"]["prompt"] += u.get("prompt_tokens", 0)
@@ -360,3 +365,27 @@ def watch(cfg: RunConfig, make_llm, every_s: float, max_runs: int | None = None,
             time.sleep(min(0.2, every_s))
     log.log("watch_stopped", reason=reason, runs=len(results))
     return results
+
+
+def infer_topics(cfg: RunConfig, llm, audit: AuditLog) -> list[str]:
+    """No topics configured: guess up to 3 from the inbox. Output is reduced to plain words, so a
+    planted instruction cannot turn into anything but an odd arXiv query."""
+    from .ingest import load_document
+    from .llm import heuristic_topics
+
+    excerpts = []
+    for p in sorted(Path(cfg.inbox).rglob("*"))[:8]:
+        if p.is_file() and not p.name.startswith("."):
+            excerpts.append(load_document(p).text[:1500])
+    try:
+        raw = llm.suggest_topics(excerpts) if hasattr(llm, "suggest_topics") else heuristic_topics(excerpts)
+    except LLMUnavailable:
+        raw = heuristic_topics(excerpts)
+    topics = []
+    for t in raw:
+        clean = " ".join(re.sub(r"[^a-z0-9 \-]", " ", str(t).lower()).split())[:60]
+        if len(clean) >= 3 and clean not in topics:
+            topics.append(clean)
+    topics = topics[:3] or ["research"]
+    audit.log("topics_inferred", topics=topics, note="topics was empty in paperwatch.toml")
+    return topics

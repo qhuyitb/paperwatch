@@ -69,7 +69,8 @@ def _days_left(iso: str) -> str:
 
 MAX_PAPER_READS = 3
 
-EXTRACT_FIELDS = ("doc_type", "title", "authors", "summary", "key_points", "reported_results", "score")
+EXTRACT_FIELDS = ("doc_type", "title", "authors", "summary", "key_points", "reported_results", "score",
+                  "novelty", "why_read")
 
 
 class Workspace:
