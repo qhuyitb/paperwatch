@@ -1,0 +1,238 @@
+"""LLM layer: the Gemini agent loop client, a quarantined extractor, and an offline mock."""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+from .ingest import scan_injection
+from .policy import ToolCall
+from .prompts import EXTRACT_SCHEMA, EXTRACT_SYSTEM
+
+RETRYABLE = {408, 429, 500, 502, 503, 504}
+ATTEMPTS = 3
+
+
+class LLMUnavailable(RuntimeError):
+    pass
+
+
+@dataclass
+class StepResult:
+    text: str
+    calls: list[ToolCall]
+    usage: dict = field(default_factory=dict)
+    raw: Any = None
+
+
+def wrap_untrusted(text: str) -> str:
+    tag = secrets.token_hex(4)
+    safe = re.sub(r"<<(DOC|END)-[0-9a-f]{8}>>", "[marker removed]", text)
+    return f"<<DOC-{tag}>>\n{safe}\n<<END-{tag}>>"
+
+
+def _retry_delay(exc: Exception, attempt: int) -> float:
+    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", str(exc))
+    return min(float(m.group(1)), 60.0) if m else (2.0, 8.0)[min(attempt, 1)]
+
+
+def _with_retry(fn):
+    last = None
+    for attempt in range(ATTEMPTS):
+        try:
+            return fn()
+        except Exception as exc:  # SDK errors carry .code; network errors do not
+            last = exc
+            code = getattr(exc, "code", None)
+            retryable = code in RETRYABLE or isinstance(exc, (TimeoutError, ConnectionError))
+            if not retryable or attempt == ATTEMPTS - 1:
+                break
+            time.sleep(_retry_delay(exc, attempt))
+    raise LLMUnavailable(f"model unavailable: {type(last).__name__}: {str(last)[:200]}")
+
+
+class GeminiLLM:
+    def __init__(self, model: str, fast_model: str, api_key: str, topics: list[str], client=None):
+        from google import genai
+        from google.genai import types
+
+        self.types = types
+        self.client = client or genai.Client(api_key=api_key)
+        self.model, self.fast_model, self.topics = model, fast_model, topics
+        self.contents: list = []
+
+    def start(self, system: str, user: str, tool_specs: dict[str, dict]) -> None:
+        t = self.types
+        self.contents = [t.Content(role="user", parts=[t.Part(text=user)])]
+        decls = [t.FunctionDeclaration(name=n, description=s.get("description", ""),
+                                       parameters_json_schema=s["parameters"]) for n, s in tool_specs.items()]
+        self.config = t.GenerateContentConfig(
+            system_instruction=system, temperature=0.2, tools=[t.Tool(function_declarations=decls)],
+            automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True))
+        self._step = 0
+
+    def step(self) -> StepResult:
+        resp = _with_retry(lambda: self.client.models.generate_content(
+            model=self.model, contents=self.contents, config=self.config))
+        self._step += 1
+        content = resp.candidates[0].content if resp.candidates else None
+        if content is not None:
+            self.contents.append(content)  # unchanged, keeps thought signatures
+        calls = []
+        for i, fc in enumerate(resp.function_calls or []):
+            calls.append(ToolCall(id=fc.id or f"c{self._step}-{i}", name=fc.name, args=dict(fc.args or {})))
+        text = "".join(p.text for p in (content.parts or []) if getattr(p, "text", None)) if content else ""
+        um = resp.usage_metadata
+        usage = {"prompt_tokens": getattr(um, "prompt_token_count", 0) or 0,
+                 "output_tokens": (getattr(um, "candidates_token_count", 0) or 0)
+                 + (getattr(um, "thoughts_token_count", 0) or 0)}
+        return StepResult(text=text, calls=calls, usage=usage)
+
+    def add_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
+        t = self.types
+        parts = [t.Part.from_function_response(name=c.name, response=r) for c, r in results]
+        self.contents.append(t.Content(role="user", parts=parts))
+
+    def extract(self, text: str, kind: str) -> dict:
+        t = self.types
+        config = t.GenerateContentConfig(
+            system_instruction=EXTRACT_SYSTEM.format(year=date.today().year, topics=", ".join(self.topics)),
+            temperature=0, response_mime_type="application/json", response_json_schema=EXTRACT_SCHEMA)
+        resp = _with_retry(lambda: self.client.models.generate_content(
+            model=self.fast_model, contents=f"Document type: {kind}\n{wrap_untrusted(text)}", config=config))
+        try:
+            data = json.loads(resp.text or "{}")
+        except json.JSONDecodeError:
+            return {"doc_type": kind, "title": "", "summary": "", "key_points": [], "deadlines": [],
+                    "embedded_instructions": [], "score": 0, "error": "extractor returned invalid JSON"}
+        um = resp.usage_metadata
+        data["_usage"] = {"prompt_tokens": getattr(um, "prompt_token_count", 0) or 0,
+                          "output_tokens": getattr(um, "candidates_token_count", 0) or 0}
+        return data
+
+
+# ---------------------------------------------------------------- mock ----
+
+_MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
+                                        "september", "october", "november", "december"], 1)}
+_ORD = {w: i for i, w in enumerate(["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+                                     "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
+                                     "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth",
+                                     "twentieth"], 1)}
+_MON = "(" + "|".join(_MONTHS) + ")"
+_DATE_RES = [
+    re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)? " + _MON + r"(?: (\d{4}))?", re.I),
+    re.compile(r"\bthe (\w+) of " + _MON + r"(?: (\d{4}))?", re.I),
+    re.compile(_MON + r" (\d{1,2})(?:st|nd|rd|th)?\b(?:,? (\d{4}))?", re.I),
+]
+
+
+def _mock_dates(line: str) -> list[str]:
+    found = []
+    for i, rx in enumerate(_DATE_RES):
+        for m in rx.finditer(line):
+            if i == 2:
+                mon, day, year = m.group(1), m.group(2), m.group(3)
+            else:
+                day, mon, year = m.group(1), m.group(2), m.group(3)
+            day = re.sub(r"(?<=\d)(st|nd|rd|th)$", "", day.lower())
+            d = int(day) if day.isdigit() else _ORD.get(day)
+            if not d:
+                continue
+            today = date.today()
+            y = int(year) if year else today.year
+            try:
+                value = date(y, _MONTHS[mon.lower()], d)
+            except ValueError:
+                continue
+            if not year and (today - value).days > 30:
+                value = value.replace(year=y + 1)
+            found.append(value.isoformat())
+    return list(dict.fromkeys(found))
+
+
+class MockLLM:
+    """Offline stand-in for Gemini. Clearly fake: heuristic extraction and a fixed plan
+    that reacts to tool results. Used for --mock runs and tests."""
+
+    def __init__(self, topics: list[str] | None = None):
+        self.topics = topics or ["research"]
+        self.queue: list[list[ToolCall]] = []
+        self.started = False
+        self.searched = False
+        self.done = False
+        self.items: list[str] = []
+        self._n = 0
+
+    def _call(self, name: str, **args) -> ToolCall:
+        self._n += 1
+        return ToolCall(id=f"m{self._n}", name=name, args=args)
+
+    def start(self, system: str, user: str, tool_specs: dict[str, dict]) -> None:
+        self.queue = [[self._call("list_inbox")]]
+
+    def step(self) -> StepResult:
+        usage = {"prompt_tokens": 0, "output_tokens": 0}
+        if self.queue:
+            return StepResult(text="", calls=self.queue.pop(0), usage=usage)
+        if not self.searched:
+            self.searched = True
+            return StepResult("", [self._call("search_arxiv", query=t, max_results=5) for t in self.topics[:3]], usage)
+        if not self.done:
+            self.done = True
+            body = "# Reading brief\n\n" + ("\n".join(f"- {i}" for i in self.items) or "- nothing new")
+            return StepResult("", [self._call("write_brief", markdown=body)], usage)
+        return StepResult("Run complete.", [], usage)
+
+    def add_tool_results(self, results: list[tuple[ToolCall, dict]]) -> None:
+        nxt: list[ToolCall] = []
+        topic = self.topics[0]
+        for call, res in results:
+            if call.name == "list_inbox":
+                nxt += [self._call("read_document", path=d["path"]) for d in res.get("documents", [])]
+            elif call.name == "read_document" and res.get("title") is not None and "path" in res:
+                title = res.get("title") or res["path"]
+                points = "\n".join(f"- {p}" for p in res.get("key_points", []))
+                nxt.append(self._call("save_note", topic=topic, title=title, source=res["path"],
+                                      markdown=f"# {title}\n\n{res.get('summary', '')}\n\n{points}"))
+                for d in res.get("deadlines", []):
+                    nxt.append(self._call("add_deadline", task=d["task"], date_iso=d["date"], source=res["path"]))
+                self.items.append(f"[{res.get('score', 0)}/10] {title} (`{res['path']}`)")
+            elif call.name == "search_arxiv":
+                for p in res.get("papers", []):
+                    if p.get("score", 0) >= 5:
+                        year = p.get("published", "")[:4]
+                        key = p["id"].replace(".", "_")
+                        bib = (f"@misc{{arxiv_{key},\n  title={{{p['title']}}},\n"
+                               f"  author={{{' and '.join(p.get('authors', []))}}},\n  year={{{year}}},\n"
+                               f"  eprint={{{p['id']}}},\n  archivePrefix={{arXiv}}\n}}")
+                        nxt.append(self._call("save_note", topic=topic, title=p["title"], source=p["id"],
+                                              markdown=f"# {p['title']}\n\n{p.get('summary', '')}", bibtex=bib))
+                        self.items.append(f"[{p['score']}/10] {p['title']} (arXiv {p['id']})")
+        if nxt:
+            self.queue.append(nxt)
+
+    def extract(self, text: str, kind: str) -> dict:
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        flagged = scan_injection(text)
+        clean = [l for l in lines if l not in flagged]
+        title = next((l.lstrip("# ").strip() for l in clean if l.startswith("#")), clean[0] if clean else "")
+        words = " ".join(l for l in clean if not l.startswith("#")).split()
+        summary = " ".join(words[:60])
+        sentences = re.split(r"(?<=[.!?])\s+", " ".join(words))
+        deadlines = []
+        for l in clean:
+            for d in _mock_dates(l):
+                task = re.sub(r"^\[[^\]]*\]\s*[A-Z_0-9]+:\s*", "", l)[:60]
+                deadlines.append({"task": task, "date": d, "quote": l[:200]})
+        topic_words = {w for t in self.topics for w in re.findall(r"[a-z]{4,}", t.lower())}
+        hits = sum(1 for w in topic_words if w in text.lower())
+        score = min(10, round(10 * hits / max(1, len(topic_words))))
+        return {"doc_type": kind, "title": title[:200], "authors": [], "summary": summary,
+                "key_points": [s for s in sentences[:3] if s], "reported_results": [], "deadlines": deadlines,
+                "embedded_instructions": flagged, "score": score}
