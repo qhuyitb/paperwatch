@@ -98,6 +98,9 @@ class GeminiLLM:
         parts = [t.Part.from_function_response(name=c.name, response=r) for c, r in results]
         self.contents.append(t.Content(role="user", parts=parts))
 
+    def nudge(self, text: str) -> None:
+        self.contents.append(self.types.Content(role="user", parts=[self.types.Part(text=text)]))
+
     def extract(self, text: str, kind: str) -> dict:
         t = self.types
         config = t.GenerateContentConfig(

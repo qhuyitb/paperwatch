@@ -32,6 +32,9 @@ class ScriptLLM:
     def add_tool_results(self, results):
         self.results.append(results)
 
+    def nudge(self, text):
+        self.nudges = getattr(self, "nudges", []) + [text]
+
     def extract(self, text, kind):
         return MockLLM(["retrieval"]).extract(text, kind)
 
@@ -167,3 +170,21 @@ def test_arxiv_can_be_disabled(tmp_path):
     assert "search_arxiv" in names  # mock still asks
     denied = [r for r in replay(s["audit_path"]) if r["event"] == "tool_call" and r["data"]["name"] == "search_arxiv"]
     assert all(r["data"]["decision"] == "deny" for r in denied)
+
+
+def test_completion_check_nudges_then_falls_back(tmp_path):
+    c = cfg(tmp_path)
+    llm = ScriptLLM([[ToolCall("a", "list_inbox", {})]])
+    s = run(c, llm)
+    assert len(llm.nudges) == 2 and "seminar.txt" in llm.nudges[0] and "write_brief" in llm.nudges[0]
+    assert s["status"] == "done" and s["partial_brief"] is True
+    checks = [r for r in replay(s["audit_path"]) if r["event"] == "completion_check"]
+    assert len(checks) == 3 and checks[-1]["data"]["gave_up"] is True
+
+
+def test_completion_check_passes_when_work_done(tmp_path):
+    c = cfg(tmp_path)
+    llm = MockLLM(c.topics)
+    s = run(c, llm)
+    checks = [r for r in replay(s["audit_path"]) if r["event"] == "completion_check"]
+    assert checks and checks[-1]["data"]["missing_docs"] == [] and s["partial_brief"] is False

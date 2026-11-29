@@ -109,6 +109,8 @@ class Toolbox:
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
         self.notes_saved: list[str] = []
+        self.listed: set[str] = set()  # inbox docs seen by list_inbox this run
+        self.unreadable: set[str] = set()
         self._returned_papers: set[str] = set()  # arXiv ids already shown this run
         self._pending_sha: dict[str, str] = {}  # inbox path -> sha, marked done on save_note
 
@@ -164,6 +166,10 @@ class Toolbox:
     def _rel(self, path: Path) -> str:
         return str(path.relative_to(self.inbox.resolve()))
 
+    def unfinished_docs(self) -> list[str]:
+        done = set(self.ws.state["done_docs"].values())
+        return sorted(self.listed - done - self.unreadable)
+
     # ---- tools ----
     def t_list_inbox(self) -> dict:
         root = self.inbox.resolve()
@@ -173,6 +179,7 @@ class Toolbox:
             if p.is_file() and not p.name.startswith("."):
                 rel = self._rel(p)
                 if rel not in done:
+                    self.listed.add(rel)
                     docs.append({"path": rel, "kind": p.suffix.lstrip(".") or "other"})
         return {"documents": docs, "already_processed": len(done)}
 
@@ -191,6 +198,7 @@ class Toolbox:
         self.on_event("document_loaded", source=rel, sha256=doc.sha256, kind=doc.kind, flags=doc.flags,
                       data_issues=doc.data_issues)
         if not doc.text:
+            self.unreadable.add(rel)
             return {"path": rel, "flags": doc.flags, "data_issues": doc.data_issues, "hidden_text_count": 0,
                     "embedded_instruction_count": 0, "note": "no readable content"}
         text = doc.text

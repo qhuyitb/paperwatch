@@ -18,6 +18,7 @@ from .prompts import AGENT_SYSTEM, AGENT_USER
 from .tools import Toolbox, Workspace
 
 POLL_S = 0.1
+MAX_NUDGES = 2
 
 
 @dataclass
@@ -89,6 +90,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     llm.start(AGENT_SYSTEM, user, specs)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool")
     brief_written = False
+    nudges = 0
     status = None
 
     try:
@@ -120,6 +122,17 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
             audit.log("llm_step", step=summary["steps"], text=step.text[:500],
                       calls=[c.name for c in step.calls], usage=step.usage, tokens_total=dict(summary["tokens"]))
             if not step.calls:
+                missing = toolbox.unfinished_docs()
+                incomplete = bool(missing) or not brief_written
+                can_nudge = incomplete and nudges < MAX_NUDGES and hasattr(llm, "nudge")
+                audit.log("completion_check", missing_docs=missing, brief_written=brief_written,
+                          nudges=nudges, gave_up=incomplete and not can_nudge)
+                if can_nudge:
+                    nudges += 1
+                    todo = [f"save_note for {d}" for d in missing] + ([] if brief_written else ["write_brief"])
+                    llm.nudge("The run is not finished. Still missing: " + "; ".join(todo) +
+                              ". Do these now, then stop.")
+                    continue
                 status = "done"
                 break
 
