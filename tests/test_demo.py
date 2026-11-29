@@ -23,6 +23,7 @@ def test_demo_non_interactive(tmp_path, capsys):
     ws = tmp_path / "demo-workspace"
     assert code == 0 and (ws / "brief.md").exists()
     assert "Step 1" in out and "waiting for your approval" in out and "OK" in out
+    assert "Where to look" in out and "trap-pack/RESULTS.md" in out
     logs = sorted((ws / "runs").glob("run-*.jsonl"))
     assert logs and verify_with_index(logs[-1])[0]
 

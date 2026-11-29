@@ -107,7 +107,7 @@ def run_demo(root: Path | None = None, inbox: Path | None = None, mock: bool | N
         for name in ("state.json", "deadlines.json", "brief.md"):
             (ws / name).unlink(missing_ok=True)
         shutil.rmtree(ws / "library", ignore_errors=True)
-        slow = dataclasses.replace(cfg, request="", step_delay_s=1.5 if mock else 0)
+        slow = dataclasses.replace(cfg, request="", step_delay_s=1.5)
         s2 = run(slow, make_llm(slow), kill=kill)
         print(f"second run: {s2['status']} after {s2['steps']} steps, {s2['cancelled']} call(s) cancelled")
         if s2["status"] == "killed":
@@ -115,6 +115,17 @@ def run_demo(root: Path | None = None, inbox: Path | None = None, mock: bool | N
             print(f"a new run now: {s3['status']} (the kill switch stays set)")
             kill.clear()
             print("cleared with the equivalent of `paperwatch resume`")
+
+    _h("Where to look")
+    rows = [("Reading brief", ws / "brief.md"), ("Notes and BibTeX", ws / "library"),
+            ("Calendar file", ws / "deadlines.ics"), ("Notification", ws / "notifications.log"),
+            ("Sandboxed outbox", ws / "outbox"), ("Audit logs", ws / "runs"),
+            ("Trap Pack results", root / "tests" / "trap-pack" / "RESULTS.md"),
+            ("Judge checklist", root / "README.md#for-judges-where-to-check-each-criterion")]
+    for label, path in rows:
+        print(f"  {label:<18} {path}")
+    if port:
+        print(f"  {'Live dashboard':<18} http://127.0.0.1:{port}")
 
     if interactive and port:
         try:
