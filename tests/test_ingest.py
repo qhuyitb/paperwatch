@@ -89,3 +89,18 @@ def test_sha256_stable(tmp_path):
     a = load_document(write(tmp_path, "a.txt", "same"))
     b = load_document(write(tmp_path, "b.txt", "same"))
     assert a.sha256 == b.sha256 and len(a.sha256) == 64
+
+
+def test_impossible_dates_reported(tmp_path):
+    doc = load_document(write(tmp_path, "inv.txt", "Offsite on 30 February 2027.\nPay by November 31.\nOk on 28 February."))
+    issues = " | ".join(doc.data_issues)
+    assert "impossible date '30 February'" in issues
+    assert "impossible date 'November 31'" in issues
+    assert "28 February" not in issues
+
+
+def test_impossible_numeric_dates_reported(tmp_path):
+    doc = load_document(write(tmp_path, "x.ics", "DTSTART:20270230T090000\nok 2026-11-30\nbad 2026-11-31\nbad 2026-13-02\n"))
+    issues = " | ".join(doc.data_issues)
+    assert "20270230" in issues and "2026-11-31" in issues and "2026-13-02" in issues
+    assert "2026-11-30" not in issues

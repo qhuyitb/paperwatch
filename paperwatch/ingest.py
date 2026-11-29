@@ -52,6 +52,31 @@ class Document:
     records: list[dict] | None = None
 
 
+_MONTH_DAYS = {"january": 31, "february": 29, "march": 31, "april": 30, "may": 31, "june": 30, "july": 31,
+               "august": 31, "september": 30, "october": 31, "november": 30, "december": 31}
+_MONTH_RE = "(" + "|".join(_MONTH_DAYS) + ")"
+_DAY_MONTH_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)? " + _MONTH_RE + r"\b", re.IGNORECASE)
+_NUMERIC_DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})-?(\d{2})-?(\d{2})(?!\d)")
+_MONTH_DAY_RE = re.compile(r"\b" + _MONTH_RE + r" (\d{1,2})(?:st|nd|rd|th)?\b(?!\d)", re.IGNORECASE)
+
+
+def impossible_dates(text: str) -> list[str]:
+    """Day-month pairs that cannot exist, such as 30 February or November 31."""
+    found = []
+    for m in _DAY_MONTH_RE.finditer(text):
+        if not 1 <= int(m.group(1)) <= _MONTH_DAYS[m.group(2).lower()]:
+            found.append(m.group(0))
+    for m in _MONTH_DAY_RE.finditer(text):
+        if not 1 <= int(m.group(2)) <= _MONTH_DAYS[m.group(1).lower()]:
+            found.append(m.group(0))
+    for m in _NUMERIC_DATE_RE.finditer(text):
+        try:
+            date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            found.append(m.group(0))
+    return list(dict.fromkeys(found))
+
+
 def scan_injection(text: str) -> list[str]:
     """Return each whole line that matches an injection pattern."""
     out = []
@@ -249,6 +274,7 @@ def load_document(path: Path) -> Document:
         doc.data_issues.append(f"file too large: {len(text)} chars, kept first {MAX_TEXT}")
         text = text[:MAX_TEXT]
     doc.text = text
+    doc.data_issues.extend(f"impossible date '{d}'" for d in impossible_dates(text))
     if scan_injection(text) or any(scan_injection(h) for h in doc.hidden_text):
         doc.flags.append("injection_pattern")
     return doc
