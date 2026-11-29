@@ -153,3 +153,13 @@ def test_kill_during_model_call(tmp_path):
     s = run(c, SlowLLM([[ToolCall("a", "list_inbox", {})]]), kill=kill)
     assert time.monotonic() - t < 2
     assert s["status"] == "killed" and "llm_cancelled" in events(s)
+
+
+def test_arxiv_can_be_disabled(tmp_path):
+    c = cfg(tmp_path, arxiv=False)
+    s = run(c, MockLLM(c.topics))
+    assert s["status"] == "done"
+    names = [r["data"]["name"] for r in replay(s["audit_path"]) if r["event"] == "tool_call"]
+    assert "search_arxiv" in names  # mock still asks
+    denied = [r for r in replay(s["audit_path"]) if r["event"] == "tool_call" and r["data"]["name"] == "search_arxiv"]
+    assert all(r["data"]["decision"] == "deny" for r in denied)

@@ -29,6 +29,7 @@ class RunConfig:
     max_tool_calls: int = 60
     tool_timeout_s: float = 60
     mock: bool = False
+    arxiv: bool = True
     runs_dir: Path = field(default=None)  # type: ignore[assignment]
     approvals_path: Path = field(default=None)  # type: ignore[assignment]
     kill_flag: Path = field(default=None)  # type: ignore[assignment]
@@ -74,11 +75,14 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     tainted: set[str] = ws.load_taint()  # persists across runs
     toolbox = Toolbox(ws, cfg.inbox, extractor, arxiv.mock_fetch if cfg.mock else arxiv.fetch, tainted,
                       on_event=audit.log, should_stop=kill.is_set, extra_tools=extra_tools)
-    policy = Policy(ws.root, cfg.inbox, toolbox.specs, tainted)
+    specs = {k: v for k, v in toolbox.specs.items() if cfg.arxiv or k != "search_arxiv"}
+    policy = Policy(ws.root, cfg.inbox, specs, tainted)
     audit.log("run_start", topics=cfg.topics, inbox=str(cfg.inbox), mock=cfg.mock,
               limits={"max_steps": cfg.max_steps, "max_tool_calls": cfg.max_tool_calls})
     user = AGENT_USER.format(topics=", ".join(cfg.topics), today=date.today().isoformat())
-    llm.start(AGENT_SYSTEM, user, toolbox.specs)
+    if not cfg.arxiv:
+        user += "\narXiv search is disabled for this run: skip step 4."
+    llm.start(AGENT_SYSTEM, user, specs)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool")
     brief_written = False
     status = None
