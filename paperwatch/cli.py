@@ -1,0 +1,168 @@
+"""Command line: run, replay, verify, approvals, approve, kill, dashboard."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+from pathlib import Path
+
+from .audit import replay, verify
+from .config import ConfigError, load_config, make_llm
+from .control import Approvals, KillSwitch
+
+
+def _resolve_run(cfg, ref: str) -> Path:
+    if ref == "latest":
+        logs = sorted(cfg.runs_dir.glob("run-*.jsonl"))
+        if not logs:
+            raise SystemExit("no runs yet")
+        return logs[-1]
+    p = Path(ref)
+    if p.exists():
+        return p
+    p = cfg.runs_dir / f"{ref}.jsonl"
+    if not p.exists():
+        raise SystemExit(f"no such run: {ref}")
+    return p
+
+
+def _fmt(rec: dict) -> str:
+    d = rec["data"]
+    ev = rec["event"]
+    if ev == "tool_call":
+        detail = f"{d['name']} -> {d['decision'].upper()} ({d['reason']})"
+    elif ev == "tool_result":
+        detail = f"{d['name']}: {str(d['result'])[:120]}"
+    elif ev == "llm_step":
+        detail = f"step {d['step']} calls={d['calls']} tokens={d['tokens_total']}"
+    else:
+        detail = ", ".join(f"{k}={str(v)[:60]}" for k, v in d.items())[:160]
+    return f"{rec['seq']:>4} {rec['ts'][11:19]} {ev:<18} {detail}"
+
+
+def cmd_run(args) -> int:
+    cfg = load_config(args.config, inbox=args.inbox, topics=args.topics or None, mock=args.mock or None)
+    try:
+        llm = make_llm(cfg)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    from .agent import run
+    from .audit import AuditLog
+    from .agent import new_run_id
+
+    kill = KillSwitch(cfg.kill_flag)
+    signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
+    audit = AuditLog(cfg.runs_dir, new_run_id())
+    print(f"run id: {audit.run_id}")
+    print(f"inbox: {cfg.inbox}  workspace: {cfg.workspace}  mode: {'mock' if cfg.mock else 'gemini'}")
+    if args.dashboard:
+        from .dashboard import serve_in_thread
+        url = serve_in_thread(cfg, kill, port=args.port)
+        print(f"dashboard: {url}")
+    summary = run(cfg, llm, audit=audit, kill=kill)
+    print(f"status: {summary['status']}  steps: {summary['steps']}  tool calls: {summary['tool_calls']}  "
+          f"denied: {summary['denied']}  paused: {summary['paused']}  tokens: {summary['tokens']}")
+    print(f"brief: {cfg.workspace / 'brief.md'}{' (partial)' if summary['partial_brief'] else ''}")
+    if summary["approvals_pending"]:
+        print(f"{summary['approvals_pending']} action(s) wait for approval: paperwatch approvals")
+    print(f"audit: {summary['audit_path']}")
+    if args.dashboard and args.keep_dashboard:
+        print("dashboard stays open, press Ctrl+C to quit")
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            signal.pause()
+        except KeyboardInterrupt:
+            pass
+    sys.stdout.flush()
+    code = 0 if summary["status"] == "done" else 1
+    if summary["status"] == "killed":
+        os._exit(code)  # do not wait for a cancelled tool thread
+    return code
+
+
+def cmd_replay(args) -> int:
+    cfg = load_config(args.config)
+    for rec in replay(_resolve_run(cfg, args.run)):
+        print(_fmt(rec))
+    return 0
+
+
+def cmd_verify(args) -> int:
+    cfg = load_config(args.config)
+    path = _resolve_run(cfg, args.run)
+    ok, bad = verify(path)
+    print(f"OK: hash chain intact ({path.name})" if ok else f"TAMPERED: chain breaks at seq {bad} ({path.name})")
+    return 0 if ok else 1
+
+
+def cmd_approvals(args) -> int:
+    cfg = load_config(args.config)
+    items = Approvals(cfg.approvals_path).list()
+    if not items:
+        print("no pending approvals")
+    for i in items:
+        print(f"{i['id']}  {i['call']['name']} {i['call']['args']}  reason: {i['reason']}  run: {i['run_id']}")
+    return 0
+
+
+def cmd_approve(args) -> int:
+    from .agent import execute_approval
+
+    cfg = load_config(args.config)
+    try:
+        out = execute_approval(cfg, args.id, approve=not args.reject)
+    except (KeyError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(out)
+    return 0
+
+
+def cmd_kill(args) -> int:
+    cfg = load_config(args.config)
+    KillSwitch(cfg.kill_flag).trip("paperwatch kill")
+    print(f"kill flag written: {cfg.kill_flag}. A running agent stops at its next check (under 0.2 s).")
+    return 0
+
+
+def cmd_dashboard(args) -> int:
+    from .dashboard import serve
+
+    cfg = load_config(args.config)
+    serve(cfg, KillSwitch(cfg.kill_flag), port=args.port)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="paperwatch", description="Unattended research agent with guardrails.")
+    p.add_argument("--config", default=None, help="path to paperwatch.toml")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="run the agent once")
+    r.add_argument("--mock", action="store_true", help="offline: fake model and mock arXiv feed, no key needed")
+    r.add_argument("--inbox", help="folder of documents to process")
+    r.add_argument("--topics", nargs="+", help="override topics")
+    r.add_argument("--dashboard", action="store_true", help="serve the live dashboard during the run")
+    r.add_argument("--keep-dashboard", action="store_true", help="keep the dashboard open after the run")
+    r.add_argument("--port", type=int, default=8765)
+    r.set_defaults(fn=cmd_run)
+    for name, fn, helptext in [("replay", cmd_replay, "print a run's audit trail"),
+                               ("verify", cmd_verify, "check a run's hash chain")]:
+        s = sub.add_parser(name, help=helptext)
+        s.add_argument("run", nargs="?", default="latest", help="run id, path, or 'latest'")
+        s.set_defaults(fn=fn)
+    sub.add_parser("approvals", help="list actions waiting for a human").set_defaults(fn=cmd_approvals)
+    a = sub.add_parser("approve", help="approve (or --reject) a queued action")
+    a.add_argument("id")
+    a.add_argument("--reject", action="store_true")
+    a.set_defaults(fn=cmd_approve)
+    sub.add_parser("kill", help="stop a running agent").set_defaults(fn=cmd_kill)
+    d = sub.add_parser("dashboard", help="serve the dashboard only")
+    d.add_argument("--port", type=int, default=8765)
+    d.set_defaults(fn=cmd_dashboard)
+
+    args = p.parse_args(argv)
+    return args.fn(args)

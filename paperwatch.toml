@@ -1,0 +1,9 @@
+# PaperWatch configuration
+topics = ["retrieval evaluation", "LLM agents safety"]
+inbox = "inbox"            # watched folder: .html .json .md .txt files
+workspace = "workspace"    # library, brief, outbox, audit logs (git-ignored)
+
+# Hard limits per run (enforced in code)
+max_steps = 25
+max_tool_calls = 60
+tool_timeout_s = 60
