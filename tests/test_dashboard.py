@@ -61,3 +61,21 @@ def test_approvals_roundtrip(setup):
     assert len(items) == 1 and items[0]["call"]["name"] == "delete_note"
     r = client.post(f"/api/approvals/{items[0]['id']}", json={"approve": False})
     assert r.status_code == 200 and calls == [(items[0]["id"], False)]
+
+
+def test_durations_logged(setup):
+    cfg = setup[0]
+    run(cfg, MockLLM(cfg.topics))
+    evs = read_events(cfg.runs_dir)
+    assert all("duration_ms" in e["data"] for e in evs if e["event"] in ("llm_step", "tool_result"))
+
+
+def test_verify_badge_and_resume(setup):
+    cfg, kill, client, _ = setup
+    run(cfg, MockLLM(cfg.topics))
+    v = client.get("/api/verify").json()
+    assert v["ok"] is True and v["run_id"].startswith("run-")
+    client.post("/api/kill")
+    assert client.get("/api/status").json()["kill_set"] is True
+    assert client.post("/api/resume").json()["cleared"] is True
+    assert not kill.is_set() and not cfg.kill_flag.exists()

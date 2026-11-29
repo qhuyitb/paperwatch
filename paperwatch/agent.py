@@ -125,6 +125,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                 audit.log("budget_exceeded", limit=over[0][0], value=over[0][1])
                 break
             try:
+                step_started = time.monotonic()
                 pending = executor.submit(llm.step)  # in a thread so the kill switch can interrupt the wait
                 while not pending.done() and not kill.is_set() and not out_of_time():
                     time.sleep(POLL_S)
@@ -146,6 +147,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
             summary["steps"] += 1
             add_usage(step.usage)
             audit.log("llm_step", step=summary["steps"], text=step.text[:500],
+                      duration_ms=int((time.monotonic() - step_started) * 1000),
                       calls=[c.name for c in step.calls], usage=step.usage, tokens_total=dict(summary["tokens"]))
             if not step.calls:
                 missing = toolbox.unfinished_docs()
@@ -178,6 +180,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                     audit.log("loop_detected", name=call.name, repeats=seen_calls[key])
                     status = "stuck"
                     break
+                call_started = time.monotonic()
                 decision = policy.check(call)
                 audit.log("tool_call", id=call.id, name=call.name, args=_short(call.args),
                           decision=decision.kind, reason=decision.reason)
@@ -214,7 +217,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                         result = {"error": f"tool timed out after {cfg.tool_timeout_s}s"}
                     if call.name == "write_brief" and "written" in result:
                         brief_written = True
-                audit.log("tool_result", id=call.id, name=call.name, result=_short(result))
+                audit.log("tool_result", id=call.id, name=call.name, result=_short(result),
+                          duration_ms=int((time.monotonic() - call_started) * 1000))
                 results.append((call, result))
                 ws.save_taint(tainted)
                 if denials_in_row >= MAX_REPEATS:

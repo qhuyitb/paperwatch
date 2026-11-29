@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .agent import RunConfig, execute_approval
+from .audit import verify_with_index
 from .control import Approvals, KillSwitch
 
 STATIC = Path(__file__).parent / "static"
@@ -69,7 +70,7 @@ def create_app(cfg: RunConfig, kill: KillSwitch, approvals: Approvals,
     @app.get("/api/status")
     def status():
         st = status_from(read_events(cfg.runs_dir))
-        st["kill_set"] = kill.is_set() if st["status"] == "running" else False
+        st["kill_set"] = kill.is_set()
         st["approvals_pending"] = len(approvals.list())
         return st
 
@@ -77,6 +78,18 @@ def create_app(cfg: RunConfig, kill: KillSwitch, approvals: Approvals,
     def do_kill():
         kill.trip("dashboard kill button")
         return {"killed": True}
+
+    @app.post("/api/resume")
+    def do_resume():
+        return {"cleared": kill.clear()}
+
+    @app.get("/api/verify")
+    def do_verify():
+        path = newest_run(cfg.runs_dir)
+        if path is None:
+            return {"ok": True, "run_id": None, "detail": "no runs yet"}
+        ok, bad, why = verify_with_index(path)
+        return {"ok": ok, "run_id": path.stem, "detail": why, "bad_seq": bad}
 
     @app.get("/api/approvals")
     def list_approvals():

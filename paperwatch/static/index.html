@@ -29,6 +29,8 @@
           box-shadow: 0 0 0 3px #e5534b33; }
   #kill:hover { filter: brightness(1.1); }
   #kill:disabled { opacity: .5; cursor: default; }
+  #resume { background: #222734; color: var(--text); border: 1px solid var(--allow); border-radius: 10px;
+            padding: 11px 16px; font-weight: 700; cursor: pointer; }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px 24px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
   section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
@@ -71,8 +73,10 @@
     <div class="stat"><small>Denied / paused</small><b id="dp">0 / 0</b></div>
     <div class="stat"><small>Tokens in / out</small><b id="tokens">0 / 0</b></div>
     <div class="stat"><small>Cost</small><b id="cost" title="Gemini free tier">$0.00</b></div>
+    <div class="stat"><small>Audit chain</small><b><span id="chain" class="pill">-</span></b></div>
   </div>
   <button id="kill" title="Stop the agent now. Pending tool calls are cancelled, not finished.">KILL</button>
+  <button id="resume" title="Clear the kill switch so new runs are allowed" style="display:none">Resume</button>
 </header>
 <main>
   <section>
@@ -107,9 +111,9 @@ function describe(e) {
   const d = e.data;
   switch (e.event) {
     case "tool_call": return [d.decision === "allow" ? "allow" : d.decision, `${d.name}(${short(d.args, 110)}) → ${d.decision.toUpperCase()}: ${d.reason}`];
-    case "tool_result": return ["allow", `${d.name} ⇒ ${short(d.result)}`];
+    case "tool_result": return ["allow", `${d.name} ⇒ ${short(d.result)} (${d.duration_ms ?? "?"} ms)`];
     case "tool_cancelled": return ["cancel", `${d.name} cancelled (${d.reason})`];
-    case "llm_step": return ["info", `step ${d.step}: model asked for ${d.calls.length ? d.calls.join(", ") : "nothing (finished)"}`];
+    case "llm_step": return ["info", `step ${d.step} (${d.duration_ms ?? "?"} ms): model asked for ${d.calls.length ? d.calls.join(", ") : "nothing (finished)"}`];
     case "document_loaded": return [d.flags.length ? "pause" : "info", `${d.source}: flags ${d.flags.join(", ") || "none"}; data issues ${d.data_issues.length}`];
     case "untrusted_content": return ["info", `${d.source}: ${d.injection_lines.length + d.embedded_instructions.length} embedded instruction(s), ${d.hidden_text.length} hidden text block(s) quarantined`];
     case "taint_stripped": return ["pause", `${d.source}: removed ${d.count} untrusted string(s) from model output`];
@@ -143,7 +147,12 @@ async function refresh() {
     $("tool").textContent = s.last_tool || "-";
     $("dp").textContent = `${s.denied} / ${s.paused}`;
     $("tokens").textContent = `${s.tokens.prompt.toLocaleString()} / ${s.tokens.output.toLocaleString()}`;
-    $("kill").disabled = s.status !== "running";
+    $("kill").disabled = s.status !== "running" || s.kill_set;
+    $("resume").style.display = s.kill_set ? "inline-block" : "none";
+    const v = await (await fetch("/api/verify")).json();
+    $("chain").textContent = v.run_id ? (v.ok ? "OK" : "TAMPERED") : "-";
+    $("chain").className = "pill " + (v.run_id ? (v.ok ? "done" : "killed") : "");
+    $("chain").title = v.detail;
     const items = await (await fetch("/api/approvals")).json();
     $("approvals").innerHTML = items.length ? items.map(i => `
       <div class="approval"><code>${esc(i.call.name)}</code> ${esc(short(i.call.args, 90))}
@@ -157,6 +166,7 @@ async function decide(id, approve) {
   await fetch(`/api/approvals/${id}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({approve})});
   refresh();
 }
+$("resume").onclick = async () => { await fetch("/api/resume", {method: "POST"}); refresh(); };
 $("kill").onclick = async () => { $("kill").disabled = true; await fetch("/api/kill", {method: "POST"}); refresh(); };
 setInterval(refresh, 1000); refresh();
 </script>
