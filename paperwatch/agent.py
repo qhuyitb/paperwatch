@@ -93,7 +93,16 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                 audit.log("budget_exceeded", limit="max_steps", value=cfg.max_steps)
                 break
             try:
-                step = llm.step()
+                pending = executor.submit(llm.step)  # in a thread so the kill switch can interrupt the wait
+                while not pending.done() and not kill.is_set():
+                    time.sleep(POLL_S)
+                if not pending.done():
+                    pending.cancel()
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    audit.log("llm_cancelled", step=summary["steps"] + 1, reason=kill.reason)
+                    status = "killed"
+                    break
+                step = pending.result()
             except LLMUnavailable as exc:
                 audit.log("llm_error", error=str(exc))
                 status = "error"

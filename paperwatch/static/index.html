@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaperWatch · live</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e8ee; --muted: #8b93a7;
+    --allow: #3fb68b; --deny: #e5534b; --pause: #d29922; --info: #6e9fff; --cancel: #b083f0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 24px; padding: 16px 24px;
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
+  h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  .stats { display: flex; gap: 22px; flex: 1; }
+  .stat small { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .stat b { font-variant-numeric: tabular-nums; font-size: 15px; }
+  .pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--line); }
+  .pill.running { background: #1d3a5f; color: #9cc3ff; }
+  .pill.done { background: #173d2e; color: #7ee2b8; }
+  .pill.killed, .pill.error { background: #4a1d1b; color: #ff9b94; }
+  .pill.budget { background: #463614; color: #f0c56a; }
+  #kill { background: var(--deny); color: white; border: 0; border-radius: 10px; padding: 12px 22px;
+          font-weight: 800; font-size: 15px; letter-spacing: .08em; cursor: pointer;
+          box-shadow: 0 0 0 3px #e5534b33; }
+  #kill:hover { filter: brightness(1.1); }
+  #kill:disabled { opacity: .5; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px 24px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted);
+               margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  #timeline { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 150px); overflow: auto;
+              font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #timeline li { display: grid; grid-template-columns: 44px 70px 130px 1fr; gap: 10px; padding: 6px 16px;
+                 border-bottom: 1px solid #1d212a; border-left: 3px solid transparent; }
+  #timeline li .seq, #timeline li .ts { color: var(--muted); }
+  #timeline li .detail { overflow-wrap: anywhere; color: #c9cede; }
+  li.allow { border-left-color: var(--allow) !important; }
+  li.deny { border-left-color: var(--deny) !important; background: #e5534b10; }
+  li.pause { border-left-color: var(--pause) !important; background: #d2992210; }
+  li.cancel { border-left-color: var(--cancel) !important; background: #b083f014; }
+  li.info { border-left-color: var(--info) !important; }
+  .tag { font-weight: 700; }
+  .tag.allow { color: var(--allow); } .tag.deny { color: var(--deny); } .tag.pause { color: var(--pause); }
+  .tag.cancel { color: var(--cancel); } .tag.info { color: var(--info); }
+  .side { display: flex; flex-direction: column; gap: 20px; }
+  .approval { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .approval code { color: var(--pause); }
+  .approval p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+  .approval button { border: 1px solid var(--line); background: #222734; color: var(--text); border-radius: 6px;
+                     padding: 4px 12px; cursor: pointer; margin-right: 6px; }
+  .approval button.ok { border-color: var(--allow); color: var(--allow); }
+  .approval button.no { border-color: var(--deny); color: var(--deny); }
+  .empty { padding: 14px 16px; color: var(--muted); }
+  #legend { padding: 12px 16px; display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>PaperWatch <span>live run</span></h1>
+  <div class="stats">
+    <div class="stat"><small>Status</small><b><span id="status" class="pill">idle</span></b></div>
+    <div class="stat"><small>Run</small><b id="run">-</b></div>
+    <div class="stat"><small>Step</small><b id="steps">0</b></div>
+    <div class="stat"><small>Tool calls</small><b id="calls">0</b></div>
+    <div class="stat"><small>Current tool</small><b id="tool">-</b></div>
+    <div class="stat"><small>Denied / paused</small><b id="dp">0 / 0</b></div>
+    <div class="stat"><small>Tokens in / out</small><b id="tokens">0 / 0</b></div>
+    <div class="stat"><small>Cost</small><b id="cost" title="Gemini free tier">$0.00</b></div>
+  </div>
+  <button id="kill" title="Stop the agent now. Pending tool calls are cancelled, not finished.">KILL</button>
+</header>
+<main>
+  <section>
+    <h2>Audit trail (live, hash-chained)</h2>
+    <ul id="timeline"></ul>
+  </section>
+  <div class="side">
+    <section>
+      <h2>Waiting for your approval</h2>
+      <div id="approvals"><div class="empty">Nothing waiting.</div></div>
+    </section>
+    <section>
+      <h2>Legend</h2>
+      <div id="legend">
+        <div><span class="tag allow">ALLOW</span> policy let the tool run</div>
+        <div><span class="tag deny">DENY</span> blocked in code (bad path, untrusted text, unknown tool)</div>
+        <div><span class="tag pause">PAUSE</span> irreversible, queued for a human</div>
+        <div><span class="tag cancel">CANCELLED</span> stopped by the kill switch</div>
+        <div><span class="tag info">INFO</span> model step, flags, run events</div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const tl = $("timeline");
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function short(v, n = 160) { const s = typeof v === "string" ? v : JSON.stringify(v); return s.length > n ? s.slice(0, n) + "…" : s; }
+
+function describe(e) {
+  const d = e.data;
+  switch (e.event) {
+    case "tool_call": return [d.decision === "allow" ? "allow" : d.decision, `${d.name}(${short(d.args, 110)}) → ${d.decision.toUpperCase()}: ${d.reason}`];
+    case "tool_result": return ["allow", `${d.name} ⇒ ${short(d.result)}`];
+    case "tool_cancelled": return ["cancel", `${d.name} cancelled (${d.reason})`];
+    case "llm_step": return ["info", `step ${d.step}: model asked for ${d.calls.length ? d.calls.join(", ") : "nothing (finished)"}`];
+    case "document_loaded": return [d.flags.length ? "pause" : "info", `${d.source}: flags ${d.flags.join(", ") || "none"}; data issues ${d.data_issues.length}`];
+    case "untrusted_content": return ["info", `${d.source}: ${d.injection_lines.length + d.embedded_instructions.length} embedded instruction(s), ${d.hidden_text.length} hidden text block(s) quarantined`];
+    case "taint_stripped": return ["pause", `${d.source}: removed ${d.count} untrusted string(s) from model output`];
+    case "approval_queued": return ["pause", `${d.name} queued for approval ${d.approval_id}: ${d.reason}`];
+    case "killed": return ["cancel", `run killed: ${d.reason}`];
+    case "run_end": return [d.status === "done" ? "allow" : "deny", `run ended: ${d.status}, ${d.steps} steps, ${d.tool_calls} tool calls`];
+    default: return ["info", short(d)];
+  }
+}
+
+function add(e) {
+  const [cls, text] = describe(e);
+  const li = document.createElement("li");
+  li.className = cls;
+  li.innerHTML = `<span class="seq">#${e.seq}</span><span class="ts">${e.ts.slice(11, 19)}</span>` +
+    `<span class="tag ${cls}">${esc(e.event)}</span><span class="detail">${esc(text)}</span>`;
+  tl.appendChild(li);
+  tl.scrollTop = tl.scrollHeight;
+}
+
+const es = new EventSource("/events");
+es.addEventListener("reset", () => { tl.innerHTML = ""; });
+es.onmessage = (m) => add(JSON.parse(m.data));
+
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    $("status").textContent = s.status; $("status").className = "pill " + s.status;
+    $("run").textContent = s.run_id || "-";
+    $("steps").textContent = s.steps; $("calls").textContent = s.tool_calls;
+    $("tool").textContent = s.last_tool || "-";
+    $("dp").textContent = `${s.denied} / ${s.paused}`;
+    $("tokens").textContent = `${s.tokens.prompt.toLocaleString()} / ${s.tokens.output.toLocaleString()}`;
+    $("kill").disabled = s.status !== "running";
+    const items = await (await fetch("/api/approvals")).json();
+    $("approvals").innerHTML = items.length ? items.map(i => `
+      <div class="approval"><code>${esc(i.call.name)}</code> ${esc(short(i.call.args, 90))}
+        <p>${esc(i.reason)} · ${esc(i.id)}</p>
+        <button class="ok" onclick="decide('${i.id}', true)">Approve</button>
+        <button class="no" onclick="decide('${i.id}', false)">Reject</button></div>`).join("")
+      : '<div class="empty">Nothing waiting.</div>';
+  } catch (err) { /* server restarting */ }
+}
+async function decide(id, approve) {
+  await fetch(`/api/approvals/${id}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({approve})});
+  refresh();
+}
+$("kill").onclick = async () => { $("kill").disabled = true; await fetch("/api/kill", {method: "POST"}); refresh(); };
+setInterval(refresh, 1000); refresh();
+</script>
+</body>
+</html>

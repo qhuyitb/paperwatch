@@ -137,3 +137,19 @@ def test_llm_down_writes_fallback_brief(tmp_path):
     s = run(c, ScriptLLM([[ToolCall("a", "list_inbox", {})]], fail_at=2))
     assert s["status"] == "error" and s["partial_brief"] is True
     assert "partial" in (c.workspace / "brief.md").read_text().lower()
+
+
+class SlowLLM(ScriptLLM):
+    def step(self):
+        time.sleep(5)
+        return super().step()
+
+
+def test_kill_during_model_call(tmp_path):
+    c = cfg(tmp_path)
+    kill = KillSwitch(c.kill_flag)
+    threading.Timer(0.3, kill.trip, args=("test",)).start()
+    t = time.monotonic()
+    s = run(c, SlowLLM([[ToolCall("a", "list_inbox", {})]]), kill=kill)
+    assert time.monotonic() - t < 2
+    assert s["status"] == "killed" and "llm_cancelled" in events(s)
