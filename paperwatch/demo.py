@@ -72,6 +72,11 @@ def run_demo(root: Path | None = None, inbox: Path | None = None, mock: bool | N
             if open_browser:
                 webbrowser.open(url)
 
+    if interactive:
+        try:
+            input("\nPress Enter to start the unattended run... ")
+        except EOFError:
+            pass
     _h(f"Step 1: unattended run (the student also asked: \"{cfg.request}\")")
     signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
     s = run(cfg, make_llm(cfg), kill=kill)
