@@ -72,3 +72,50 @@ def fetch(query: str, max_results: int) -> list[dict]:
 
 def mock_fetch(query: str, max_results: int) -> list[dict]:
     return parse_feed(MOCK_FEED.read_text(encoding="utf-8"))[:max_results]
+
+
+PDF_URL = "https://arxiv.org/pdf/{}"
+MAX_PDF_BYTES = 15_000_000
+
+
+def fetch_pdf(arxiv_id: str) -> bytes:
+    global _last_call
+    url = PDF_URL.format(urllib.parse.quote(arxiv_id))
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not allowed_host(host):
+        raise PermissionError(f"egress to {host} blocked")
+    with _lock:
+        wait = MIN_INTERVAL_S - (time.monotonic() - _last_call)
+        if wait > 0:
+            time.sleep(wait)
+        _last_call = time.monotonic()
+    req = urllib.request.Request(url, headers={"User-Agent": "paperwatch/0.1"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = resp.read(MAX_PDF_BYTES + 1)
+            if len(data) > MAX_PDF_BYTES:
+                raise ValueError("PDF larger than 15 MB")
+            return data
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt == 2:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 2:
+                raise
+        time.sleep(MIN_INTERVAL_S * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def mock_pdf(arxiv_id: str) -> bytes:
+    """Offline stand-in: builds a small PDF from the mock feed entry."""
+    from .pdfutil import make_pdf
+
+    paper = next((p for p in parse_feed(MOCK_FEED.read_text(encoding="utf-8")) if p["id"] == arxiv_id), None)
+    if paper is None:
+        raise FileNotFoundError(f"no mock paper {arxiv_id}")
+    words = paper["summary"].split()
+    lines = [" ".join(words[i:i + 12]) for i in range(0, len(words), 12)]
+    return make_pdf([[(16, paper["title"])] + [(11, l) for l in lines] +
+                     [(11, "Method: a fixed rule, compared against a tuned policy."),
+                      (11, "Limitations: two benchmarks only; mock paper for offline demos.")]])

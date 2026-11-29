@@ -29,7 +29,7 @@ def run(box, name, **args):
 
 def test_specs_cover_all_tools():
     assert set(TOOL_SPECS) == {"list_inbox", "read_document", "search_arxiv", "save_note",
-                               "add_deadline", "write_brief", "delete_note", "send_brief"}
+                               "add_deadline", "write_brief", "delete_note", "send_brief", "read_paper"}
 
 
 def test_read_document_hides_raw_instructions(box):
@@ -201,3 +201,17 @@ def test_references_bib_merged_without_duplicates(box):
     run(box, "save_note", topic="IR", title="C", markdown="m", bibtex="@misc{other_key,\n  title={X}\n}")
     refs = (box.ws.library / "references.bib").read_text()
     assert refs.count("@misc{arxiv_2611_90001") == 1 and "@misc{other_key" in refs
+
+
+def test_read_paper_full_text_with_limit(tmp_path):
+    from paperwatch.pdfutil import make_pdf
+    pdf = make_pdf([[(12, "Method: budgeted reading."), (12, "Results: matches tuned policy.")]])
+    seen = []
+    b = Toolbox(Workspace(tmp_path / "ws"), FIX, lambda t, k: seen.append(k) or fake_extract(t, k), mock_fetch,
+                tainted=set(), pdf_fetch=lambda ident: pdf)
+    out = run(b, "read_paper", arxiv_id="2611.90001")
+    assert out["arxiv_id"] == "2611.90001" and out["pages_read"] == 1 and seen == ["arxiv-pdf"]
+    for i in range(3):
+        run(b, "read_paper", arxiv_id=f"2611.9000{i + 2}")
+    assert "limit" in run(b, "read_paper", arxiv_id="2611.90009")["error"]
+    assert "error" in run(b, "read_paper", arxiv_id="../../etc")

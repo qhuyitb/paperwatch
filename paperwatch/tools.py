@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from .ingest import load_document, scan_injection, taint_snippets
+from .ingest import load_bytes, load_document, scan_injection, taint_snippets
 from .paths import note_path, resolve_inside
 from .policy import ToolCall, strip_tainted
 
@@ -27,6 +27,9 @@ TOOL_SPECS: dict[str, dict] = {
     "search_arxiv": {"description": "Search arXiv for new papers on a topic. Returns scored extractions.",
                      "parameters": _obj(["query"], query={"type": "string", "maxLength": 200},
                                         max_results={"type": "integer", "minimum": 1, "maximum": 10})},
+    "read_paper": {"description": "Download and read the full text (PDF) of one arXiv paper. Use it for the best "
+                                  "papers only: at most 3 per run. Returns method, results and limitations.",
+                   "parameters": _obj(["arxiv_id"], arxiv_id={"type": "string", "maxLength": 20})},
     "save_note": {"description": "Save a markdown note into the library under a topic. "
                                  "Set source to the inbox path or arXiv id it came from.",
                   "parameters": _obj(["topic", "title", "markdown"], topic={"type": "string", "maxLength": 80},
@@ -63,6 +66,8 @@ def _days_left(iso: str) -> str:
     n = (date.fromisoformat(iso) - date.today()).days
     return "today" if n == 0 else (f"in {n} days" if n > 0 else f"{-n} days ago")
 
+
+MAX_PAPER_READS = 3
 
 EXTRACT_FIELDS = ("doc_type", "title", "authors", "summary", "key_points", "reported_results", "score")
 
@@ -119,7 +124,8 @@ class Toolbox:
                  arxiv_fetch: Callable[[str, int], list[dict]], tainted: set[str],
                  on_event: Callable[..., None] | None = None, should_stop: Callable[[], bool] | None = None,
                  extra_tools: dict[str, tuple[dict, Callable]] | None = None,
-                 fallback_extractor: Callable[[str, str], dict] | None = None, topics: list[str] | None = None):
+                 fallback_extractor: Callable[[str, str], dict] | None = None, topics: list[str] | None = None,
+                 pdf_fetch: Callable[[str], bytes] | None = None):
         self.ws, self.inbox = ws, Path(inbox)
         self.extractor, self.arxiv_fetch = extractor, arxiv_fetch
         self.tainted = tainted
@@ -127,6 +133,8 @@ class Toolbox:
         self.should_stop = should_stop or (lambda: False)
         self.extra = extra_tools or {}
         self.fallback_extractor = fallback_extractor
+        self.pdf_fetch = pdf_fetch
+        self.papers_read = 0
         self.topic_words = {w for t in (topics or []) for w in re.findall(r"[a-z]{4,}", t.lower())}
         self.security: dict[tuple[str, str], int] = {}
         self.data_issues: dict[str, list[str]] = {}
@@ -262,6 +270,25 @@ class Toolbox:
                            "authors": p["authors"][:6], "published": p["published"], **ex})
         self.ws.save_state()
         return {"papers": papers, "already_reviewed": reviewed, "prefiltered_out": prefiltered}
+
+    def t_read_paper(self, arxiv_id: str) -> dict:
+        if not re.fullmatch(r"\d{4}\.\d{4,5}(v\d+)?", arxiv_id):
+            return {"error": "arxiv_id must look like 2611.01234"}
+        if self.papers_read >= MAX_PAPER_READS:
+            return {"error": f"full-text limit reached ({MAX_PAPER_READS} papers per run); use the abstract"}
+        if self.pdf_fetch is None:
+            return {"error": "full text is not available"}
+        self.papers_read += 1
+        doc = load_bytes(self.pdf_fetch(arxiv_id), f"{arxiv_id}.pdf")
+        for flag in doc.flags:
+            self._flag(arxiv_id, flag)
+        if doc.data_issues:
+            self.data_issues[arxiv_id] = doc.data_issues
+        if not doc.text:
+            return {"arxiv_id": arxiv_id, "error": "no readable text in the PDF", "data_issues": doc.data_issues}
+        result = self._extract_untrusted(doc.text, "arxiv-pdf", arxiv_id, doc.hidden_text)
+        result.update(arxiv_id=arxiv_id, pages_read=doc.pages, flags=doc.flags, data_issues=doc.data_issues)
+        return result
 
     def t_save_note(self, topic: str, title: str, markdown: str, source: str = "", bibtex: str = "") -> dict:
         target = note_path(self.ws.library, topic, title)

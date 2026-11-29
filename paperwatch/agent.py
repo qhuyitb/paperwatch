@@ -98,8 +98,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     toolbox = Toolbox(ws, cfg.inbox, extractor, arxiv.mock_fetch if cfg.mock else arxiv.fetch, tainted,
                       on_event=audit.log, should_stop=kill.is_set, extra_tools=extra_tools,
                       fallback_extractor=lambda text, kind: heuristic_extract(text, kind, cfg.topics),
-                      topics=cfg.topics)
-    specs = {k: v for k, v in toolbox.specs.items() if cfg.arxiv or k != "search_arxiv"}
+                      topics=cfg.topics, pdf_fetch=arxiv.mock_pdf if cfg.mock else arxiv.fetch_pdf)
+    specs = {k: v for k, v in toolbox.specs.items() if cfg.arxiv or k not in ("search_arxiv", "read_paper")}
     policy = Policy(ws.root, cfg.inbox, specs, tainted, cfg.allowed_recipients)
     audit.log("run_start", prev_run_hash=last_indexed_hash(cfg.runs_dir), topics=cfg.topics,
               inbox=str(cfg.inbox), mock=cfg.mock,

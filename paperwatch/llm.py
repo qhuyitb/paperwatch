@@ -255,6 +255,8 @@ class MockLLM:
                     nxt.append(self._call("add_deadline", task=d["task"], date_iso=d["date"], source=res["path"]))
                 self.items.append(f"[{res.get('score', 0)}/10] {title} (`{res['path']}`)")
             elif call.name == "search_arxiv":
+                best = [p for p in res.get("papers", []) if p.get("score", 0) >= 5][:1]
+                nxt += [self._call("read_paper", arxiv_id=p["id"]) for p in best]
                 for p in res.get("papers", []):
                     if p.get("score", 0) >= 5:
                         year = p.get("published", "")[:4]

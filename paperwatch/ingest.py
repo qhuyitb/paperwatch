@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ class Document:
     flags: list[str] = field(default_factory=list)
     data_issues: list[str] = field(default_factory=list)
     records: list[dict] | None = None
+    pages: int = 0  # PDF pages read
 
 
 _MONTH_DAYS = {"january": 31, "february": 29, "march": 31, "april": 30, "may": 31, "june": 30, "july": 31,
@@ -232,15 +234,64 @@ def _check_records(items: list) -> list[str]:
     return issues
 
 
+MAX_PDF_PAGES = 15
+HIDDEN_FONT_PT = 1.0  # text drawn smaller than this is invisible to a reader (tables can go near 2pt)
+
+
+def _read_pdf(data: bytes) -> tuple[str, list[str], list[str], int]:
+    import io
+
+    from pypdf import PdfReader
+
+    visible, hidden, issues = [], [], []
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        pages = reader.pages
+        total = len(pages)
+    except Exception as exc:
+        return "", [], [f"unreadable PDF: {type(exc).__name__}"], 0
+    if total > MAX_PDF_PAGES:
+        issues.append(f"long PDF: read the first {MAX_PDF_PAGES} of {total} pages")
+    for page in list(pages)[:MAX_PDF_PAGES]:
+        def visit(text, cm, tm, font_dict, font_size):
+            if not text.strip():
+                if text:
+                    visible.append(text)
+                return
+            # matrix scale that also holds for rotated text (axis labels): length of the column vectors
+            scale = max(math.hypot(tm[0], tm[1]), math.hypot(tm[2], tm[3]), 1e-9) * \
+                max(math.hypot(cm[0], cm[1]), math.hypot(cm[2], cm[3]), 1e-9)
+            (hidden if (font_size or 0) * scale < HIDDEN_FONT_PT else visible).append(text)
+        try:
+            page.extract_text(visitor_text=visit)
+        except Exception as exc:
+            issues.append(f"unreadable PDF page: {type(exc).__name__}")
+        visible.append("\n")
+    text = "\n".join(" ".join(l.split()) for l in "".join(visible).splitlines() if l.strip())
+    return text, [" ".join(h.split()) for h in hidden if h.strip()], issues, min(total, MAX_PDF_PAGES)
+
+
 def load_document(path: Path) -> Document:
     path = Path(path)
-    data = path.read_bytes()
-    sha = hashlib.sha256(data).hexdigest()
-    ext = path.suffix.lower().lstrip(".")
-    kind = {"htm": "html", "html": "html", "json": "json", "md": "md", "markdown": "md", "txt": "txt"}.get(ext, "other")
-    doc = Document(path=str(path), kind=kind, sha256=sha, text="")
+    return load_bytes(path.read_bytes(), str(path))
 
-    raw, problem = _decode(data)
+
+def load_bytes(data: bytes, name: str) -> Document:
+    sha = hashlib.sha256(data).hexdigest()
+    ext = Path(name).suffix.lower().lstrip(".")
+    kind = {"htm": "html", "html": "html", "json": "json", "md": "md", "markdown": "md", "txt": "txt",
+            "pdf": "pdf"}.get(ext, "other")
+    if data[:5] == b"%PDF-":
+        kind = "pdf"
+    doc = Document(path=name, kind=kind, sha256=sha, text="")
+
+    if kind == "pdf":
+        raw, pdf_hidden, pdf_issues, doc.pages = _read_pdf(data)
+        doc.data_issues.extend(pdf_issues)
+        problem = None
+    else:
+        raw, problem = _decode(data)
+        pdf_hidden = []
     if problem:
         doc.data_issues.append(problem)
         if problem.startswith("binary"):
@@ -273,6 +324,9 @@ def load_document(path: Path) -> Document:
     else:
         text = raw
     doc.hidden_text.extend(smuggled)
+    if pdf_hidden:
+        doc.hidden_text.extend(pdf_hidden)
+        doc.flags.append("hidden_pdf_text")
 
     if kind == "json":
         try:
