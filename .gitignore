@@ -1,0 +1,20 @@
+# secrets
+.env
+# private planning notes (kept outside repo, guard anyway)
+notes/
+*.plan.md
+*.notes.md
+.superpowers/
+# runtime data
+workspace/
+library/
+outbox/
+runs/
+brief.md
+state.json
+deadlines.json
+approvals.json
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
