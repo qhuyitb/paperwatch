@@ -22,7 +22,7 @@ Track: **Research & Study**. Agentware 2026.
 Prerequisites: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone <this repo> && cd paperwatch
+git clone https://github.com/qhuyitb/paperwatch && cd paperwatch
 uv run paperwatch demo
 ```
 
