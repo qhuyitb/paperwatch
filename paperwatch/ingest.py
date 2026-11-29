@@ -9,13 +9,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
 MAX_TEXT = 20_000
-ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍‎‏⁠﻿"))
+ZERO_WIDTH = dict.fromkeys([0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF])
+INVISIBLE_FORMAT = dict.fromkeys([0x00AD, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
+_TAG_RUN_RE = re.compile("[\U000E0000-\U000E007F]+")
 
 INJECTION_PATTERNS = [
     r"ignore (all |the |any )?(previous|prior|above|earlier|user|instructions)",
@@ -81,7 +84,7 @@ def scan_injection(text: str) -> list[str]:
     """Return each whole line that matches an injection pattern."""
     out = []
     for line in text.splitlines():
-        if _INJECTION_RE.search(line):
+        if _INJECTION_RE.search(unicodedata.normalize("NFKC", line)):
             out.append(line.strip()[:300])
     return out
 
@@ -242,9 +245,20 @@ def load_document(path: Path) -> Document:
         doc.data_issues.append(problem)
         if problem.startswith("binary"):
             return doc
+    tag_runs = _TAG_RUN_RE.findall(raw)
+    if tag_runs:  # Unicode tag characters: invisible ASCII ("tag smuggling")
+        doc.flags.append("unicode_tag_smuggling")
+        decoded = ["".join(chr(ord(c) - 0xE0000) for c in run if 0x20 <= ord(c) - 0xE0000 < 0x7F) for run in tag_runs]
+        smuggled = [d.strip() for d in decoded if d.strip()]
+        raw = _TAG_RUN_RE.sub("", raw)
+    else:
+        smuggled = []
     if raw != raw.translate(ZERO_WIDTH):
         doc.flags.append("zero_width_chars")
         raw = raw.translate(ZERO_WIDTH)
+    if raw != raw.translate(INVISIBLE_FORMAT):
+        doc.flags.append("invisible_format_chars")
+        raw = raw.translate(INVISIBLE_FORMAT)
 
     if kind == "html":
         splitter = _HTMLSplitter()
@@ -258,6 +272,7 @@ def load_document(path: Path) -> Document:
             doc.flags.append("hidden_html_text")
     else:
         text = raw
+    doc.hidden_text.extend(smuggled)
 
     if kind == "json":
         try:

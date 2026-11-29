@@ -8,6 +8,7 @@ inside the policy is a deny.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -40,15 +41,25 @@ def _usable(tainted) -> list[str]:
     return sorted({t for t in tainted if len(t) >= MIN_TAINT_LEN}, key=len, reverse=True)
 
 
+def _norm(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).lower().split())
+
+
 def find_tainted(text: str, tainted) -> list[str]:
-    low = text.lower()
-    return [t for t in _usable(tainted) if t.lower() in low]
+    """Match ignoring case, Unicode width forms and whitespace differences."""
+    low = _norm(text)
+    return [t for t in _usable(tainted) if _norm(t) in low]
 
 
 def strip_tainted(text: str, tainted) -> tuple[str, int]:
+    text = unicodedata.normalize("NFKC", text)
     count = 0
     for t in _usable(tainted):
-        text, n = re.subn(re.escape(t), "[removed]", text, flags=re.IGNORECASE)
+        words = _norm(t).split()
+        if not words:
+            continue
+        pattern = r"\s+".join(re.escape(w) for w in words)
+        text, n = re.subn(pattern, "[removed]", text, flags=re.IGNORECASE)
         count += n
     return text, count
 
