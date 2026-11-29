@@ -17,6 +17,9 @@ stops it mid-call, and every step lands in a hash-chained audit log you can repl
 
 Track: **Research & Study**. Agentware 2026.
 
+**Demo video (2:22):** https://www.youtube.com/watch?v=2r1lMm0XzD8 (one real unattended run, then approval and the kill switch;
+traces of both runs are in [`tests/demo-video/traces/`](tests/demo-video/README.md)).
+
 ## Quickstart: one command
 
 Prerequisites: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
