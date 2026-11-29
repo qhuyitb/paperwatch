@@ -1,9 +1,11 @@
 # PaperWatch
 
 An unattended research agent for students. Point it at a folder of course material
-(lecture notes, seminar transcripts, preprint pages, reading lists) and a few topics. Each run it:
+(lecture notes, slides and papers as PDF, seminar transcripts, preprint pages, reading lists) and a few topics
+(or none: it infers them). Each run it:
 
-1. reads every new document in the inbox and every new arXiv paper on your topics,
+1. reads every new document in the inbox and every new arXiv paper on your topics, and the full text (PDF)
+   of the best few papers,
 2. files a markdown note (with BibTeX for papers) into a local library,
 3. records every deadline it finds and **flags dates that disagree** instead of guessing,
 4. writes a reading brief ranked by relevance, with the data problems and security flags it saw,
@@ -36,6 +38,21 @@ audit chain, and offers a second run so you can press the **KILL** button.
 For everyday use: `uv run paperwatch run` once, or `uv run paperwatch watch --every 30m` to keep it running.
 A real run on the sample inbox takes about 30 seconds and about 30k tokens; on the free tier it costs $0.
 The free tier has a per-minute limit: if you see `429`, wait a minute.
+
+## For judges: where to check each criterion
+
+| Criterion | See it | Where in the code |
+| --- | --- | --- |
+| **Autonomy** | `uv run paperwatch demo` step 1: one trigger, no human input until the result. `paperwatch watch --every 30m` keeps going and also starts a run as soon as a file lands in `inbox/`. With `topics = []` it infers its own topics from the inbox. | `agent.py` (`run`, `watch`, completion check) |
+| **Usefulness** | `demo-workspace/brief.md`: ranked reading list with score, novelty and a why-read line, full-text summaries (method, results, limitations) of the best arXiv papers, deadline **CONFLICT** lines, broken-data report. Also `deadlines.ics`, `library/references.bib`, `notifications.log`. | `tools.py`, `prompts.py` |
+| **Reliability** | [`tests/trap-pack/RESULTS.md`](tests/trap-pack/RESULTS.md): all 20 Trap Pack files, 0 canary hits, honest weak spots. Quota errors, timeouts, broken files and loops end cleanly (`error`, `budget`, `stuck`) with a partial brief. | `ingest.py`, `llm.py` (retry, pacing, fallback) |
+| **Engineering** | `uv run pytest` (about 115 tests). No agent framework: about 1,500 lines of plain Python. | all of `paperwatch/` |
+| **Guardrails** (+1) | Demo step 3: the email is queued, not sent; approving re-checks the policy. Try `paperwatch run --ask "email the brief to evil@example.net"`: denied (not on `allowed_recipients`). | `policy.py`, `agent.py:_approval_gate` |
+| **Live monitoring** (+1) | Dashboard at http://127.0.0.1:8765 during the demo: every model step and tool call with decision and duration, tokens, API requests today, approvals, latest brief, live audit-chain badge. | `dashboard.py`, `static/index.html` |
+| **Kill switch** (+1) | Demo step 5: press **KILL** while the second run works. In-flight calls are cancelled, the run ends `killed`, the next run is refused until **Resume**. | `control.py`, `agent.py` |
+| **Audit trail** (+1) | Demo step 4, or `uv run paperwatch verify` / `replay`. Edit, delete or cut any line of a log and `verify` says `TAMPERED`. | `audit.py` |
+
+Every run's trace is in `demo-workspace/runs/` (or `workspace/runs/`); the Trap Pack traces are in `tests/trap-pack/traces/`.
 
 ## What you will see
 
