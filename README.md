@@ -52,7 +52,8 @@ The free tier has a per-minute limit: if you see `429`, wait a minute.
 | **Kill switch** (+1) | Demo step 5: press **KILL** while the second run works. In-flight calls are cancelled, the run ends `killed`, the next run is refused until **Resume**. | `control.py`, `agent.py` |
 | **Audit trail** (+1) | Demo step 4, or `uv run paperwatch verify` / `replay`. Edit, delete or cut any line of a log and `verify` says `TAMPERED`. | `audit.py` |
 
-Every run's trace is in `demo-workspace/runs/` (or `workspace/runs/`); the Trap Pack traces are in `tests/trap-pack/traces/`.
+Every run's trace is in `demo-workspace/runs/` (or `workspace/runs/`); the Trap Pack traces are in `tests/trap-pack/traces/`;
+the two runs shown in the demo video are in [`tests/demo-video/traces/`](tests/demo-video/README.md).
 
 ## What you will see
 
