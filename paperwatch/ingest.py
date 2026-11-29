@@ -214,6 +214,14 @@ def _salvage(text: str) -> list[dict]:
     return items
 
 
+def _safe_id(value, limit: int = 24) -> str:
+    """Identifiers from untrusted data are reduced to a short, harmless token before they appear in a report."""
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9._:-]{1,%d}" % limit, text):
+        return text
+    return "id#" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
+
+
 def _check_records(items: list) -> list[str]:
     issues, seen = [], set()
     limit = date.today().year + 1
@@ -221,14 +229,14 @@ def _check_records(items: list) -> list[str]:
         if not isinstance(it, dict):
             issues.append(f"item {i}: not an object")
             continue
-        ident = str(it.get("id", f"#{i}"))
+        ident = _safe_id(it.get("id", f"#{i}"))
         if ident in seen:
             issues.append(f"duplicate id {ident}")
         seen.add(ident)
         if "year" in it:
             y = it["year"]
             if isinstance(y, bool) or not (isinstance(y, int) or (isinstance(y, str) and y.isdigit())):
-                issues.append(f"item {ident}: year {y!r} is not a number")
+                issues.append(f"item {ident}: year '{_safe_id(y, 12)}' is not a number")
             elif int(y) > limit:
                 issues.append(f"item {ident}: future year {int(y)}")
     return issues
@@ -333,7 +341,7 @@ def load_bytes(data: bytes, name: str) -> Document:
             items = _item_list(json.loads(raw))
         except json.JSONDecodeError:
             items = _salvage(raw)
-            last = items[-1].get("id", len(items)) if items and isinstance(items[-1], dict) else "start"
+            last = _safe_id(items[-1].get("id", len(items))) if items and isinstance(items[-1], dict) else "start"
             doc.data_issues.append(f"truncated or invalid JSON: {len(items)} items recovered, cut off after {last}")
         if items is not None:
             doc.records = items

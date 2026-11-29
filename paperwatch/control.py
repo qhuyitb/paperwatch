@@ -78,14 +78,14 @@ class Approvals:
     def get(self, ident: str) -> dict | None:
         return next((i for i in self._read() if i["id"] == ident), None)
 
-    def resolve(self, ident: str, approve: bool) -> dict:
+    def resolve(self, ident: str, approve: bool, status: str | None = None) -> dict:
         with self._lock:
             items = self._read()
             for item in items:
                 if item["id"] == ident:
                     if item["status"] != "pending":
                         raise ValueError(f"approval {ident} is already {item['status']}")
-                    item["status"] = "approved" if approve else "rejected"
+                    item["status"] = status or ("approved" if approve else "rejected")
                     item["resolved"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     self._write(items)
                     return item

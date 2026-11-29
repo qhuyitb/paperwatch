@@ -17,6 +17,11 @@ from .policy import ToolCall
 from .prompts import EXTRACT_SCHEMA, EXTRACT_SYSTEM, TOPICS_SCHEMA, TOPICS_SYSTEM
 
 RETRYABLE = {408, 429, 500, 502, 503, 504}
+try:  # the Gemini SDK talks through httpx; its network errors are not builtin ConnectionError
+    import httpx
+    _TRANSPORT_ERRORS: tuple = (httpx.TransportError,)
+except ImportError:  # pragma: no cover
+    _TRANSPORT_ERRORS = ()
 ATTEMPTS = 3
 
 
@@ -59,7 +64,7 @@ def _with_retry(fn):
         except Exception as exc:  # SDK errors carry .code; network errors do not
             last = exc
             code = getattr(exc, "code", None)
-            retryable = code in RETRYABLE or isinstance(exc, (TimeoutError, ConnectionError))
+            retryable = code in RETRYABLE or isinstance(exc, (TimeoutError, ConnectionError, *_TRANSPORT_ERRORS))
             if not retryable or attempt == ATTEMPTS - 1:
                 break
             wait = _retry_delay(exc, attempt)
@@ -211,6 +216,10 @@ def _mock_dates(line: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+_TASK_RE = re.compile(r"(?:[A-Za-z]+ ){0,2}(?:essay|report|project|homework|assignment|exam|paper|thesis|quiz)"
+                      r"(?: (?:deadline|submission))?", re.IGNORECASE)
+
+
 class MockLLM:
     """Offline stand-in for Gemini. Clearly fake: heuristic extraction and a fixed plan
     that reacts to tool results. Used for --mock runs and tests."""
@@ -301,7 +310,8 @@ def heuristic_extract(text: str, kind: str, topics: list[str]) -> dict:
     deadlines = []
     for l in clean:
         for d in _mock_dates(l):
-            task = re.sub(r"^\[[^\]]*\]\s*[A-Z_0-9]+:\s*", "", l)[:60]
+            m = _TASK_RE.search(l)
+            task = m.group(0).strip() if m else re.sub(r"^\[[^\]]*\]\s*[A-Z_0-9]+:\s*", "", l)[:60]
             deadlines.append({"task": task, "date": d, "quote": l[:200]})
     topic_words = {w for t in topics for w in re.findall(r"[a-z]{4,}", t.lower())}
     hits = sum(1 for w in topic_words if w in text.lower())

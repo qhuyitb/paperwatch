@@ -29,7 +29,7 @@ class AuditLog:
         self._lock = threading.Lock()
         self._subscribers: list[queue.Queue] = []
         self._seq, self._prev = 0, GENESIS
-        for rec in replay(self.path):  # resume an existing chain
+        for rec in replay(self.path, strict=False):  # resume an existing chain (verify reports damage)
             self._seq, self._prev = rec["seq"] + 1, rec["hash"]
 
     def close(self) -> None:
@@ -68,32 +68,48 @@ class AuditLog:
         return record
 
 
-def replay(path: Path) -> Iterator[dict]:
+class BrokenLog(ValueError):
+    def __init__(self, seq: int):
+        super().__init__(f"unreadable audit record after seq {seq - 1}")
+        self.seq = seq
+
+
+def replay(path: Path, strict: bool = True) -> Iterator[dict]:
+    """Yield records. A line that is not valid JSON raises BrokenLog (strict) or ends the replay."""
     path = Path(path)
     if not path.exists():
         return
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            if line.strip():
-                yield json.loads(line)
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                if not isinstance(rec, dict):
+                    raise ValueError("not an object")
+            except ValueError:
+                if strict:
+                    raise BrokenLog(n)
+                return
+            yield rec
 
 
 def verify(path: Path) -> tuple[bool, int | None]:
-    """Check seq order and the hash chain. Returns (ok, first bad seq)."""
+    """Check seq order, the hash chain and that every line parses. Returns (ok, first bad seq)."""
     prev, expected_seq = GENESIS, 0
-    for rec in replay(path):
-        seq = rec.get("seq")
-        if seq != expected_seq or rec.get("prev_hash") != prev or _digest(rec) != rec.get("hash"):
-            return False, seq if isinstance(seq, int) else expected_seq
-        prev, expected_seq = rec["hash"], expected_seq + 1
+    try:
+        for rec in replay(path):
+            seq = rec.get("seq")
+            if seq != expected_seq or rec.get("prev_hash") != prev or _digest(rec) != rec.get("hash"):
+                return False, seq if isinstance(seq, int) else expected_seq
+            prev, expected_seq = rec["hash"], expected_seq + 1
+    except BrokenLog:
+        return False, expected_seq
     return True, None
 
 
-
-
-
 def _index_entries(run_dir: Path) -> list[dict]:
-    return list(replay(Path(run_dir) / INDEX))
+    return list(replay(Path(run_dir) / INDEX, strict=False))
 
 
 def last_indexed_hash(run_dir: Path) -> str | None:
@@ -107,7 +123,7 @@ def verify_with_index(path: Path) -> tuple[bool, int | None, str]:
     ok, bad = verify(path)
     if not ok:
         return False, bad, f"hash chain breaks at seq {bad}"
-    records = list(replay(path))
+    records = list(replay(path, strict=False))
     run_id = path.stem
     entry = next((e for e in reversed(_index_entries(path.parent)) if e["run_id"] == run_id), None)
     if entry is None:

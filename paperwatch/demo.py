@@ -64,13 +64,18 @@ def run_demo(root: Path | None = None, inbox: Path | None = None, mock: bool | N
     if port:
         from .dashboard import serve_in_thread
         url = serve_in_thread(cfg, kill, port=port)
-        print(f"Live dashboard: {url}")
-        if open_browser:
-            webbrowser.open(url)
+        if url is None:
+            print("Dashboard could not start (no free port near 8765); the run continues without it.")
+        else:
+            port = int(url.rsplit(":", 1)[1])
+            print(f"Live dashboard: {url}")
+            if open_browser:
+                webbrowser.open(url)
 
     _h(f"Step 1: unattended run (the student also asked: \"{cfg.request}\")")
     signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
     s = run(cfg, make_llm(cfg), kill=kill)
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # Ctrl+C at the prompts below quits the demo
     print(f"status {s['status']}: {s['steps']} model steps, {s['tool_calls']} tool calls, "
           f"{s['denied']} denied, {s['paused']} paused, {s['notes_saved']} notes, tokens {s['tokens']}")
 
@@ -108,7 +113,9 @@ def run_demo(root: Path | None = None, inbox: Path | None = None, mock: bool | N
             (ws / name).unlink(missing_ok=True)
         shutil.rmtree(ws / "library", ignore_errors=True)
         slow = dataclasses.replace(cfg, request="", step_delay_s=1.5)
+        signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
         s2 = run(slow, make_llm(slow), kill=kill)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         print(f"second run: {s2['status']} after {s2['steps']} steps, {s2['cancelled']} call(s) cancelled")
         if s2["status"] == "killed":
             s3 = run(slow, make_llm(slow), kill=kill)

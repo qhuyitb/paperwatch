@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
+import urllib.parse
 import time
 from datetime import date
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .agent import RunConfig, execute_approval
@@ -19,6 +21,7 @@ from .audit import verify_with_index
 from .control import Approvals, KillSwitch
 
 STATIC = Path(__file__).parent / "static"
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def newest_run(runs_dir: Path) -> Path | None:
@@ -62,6 +65,16 @@ class ApprovalBody(BaseModel):
 def create_app(cfg: RunConfig, kill: KillSwitch, approvals: Approvals,
                executor: Callable[[str, bool], dict] | None = None) -> FastAPI:
     app = FastAPI(title="PaperWatch")
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        """Only this machine may use the dashboard: blocks DNS rebinding and cross-site POSTs (CSRF)."""
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+        origin = request.headers.get("origin")
+        origin_host = urllib.parse.urlparse(origin).hostname if origin else None
+        if host not in LOCAL_HOSTS or (origin is not None and origin_host not in LOCAL_HOSTS):
+            return JSONResponse({"error": "dashboard only accepts requests from 127.0.0.1"}, status_code=403)
+        return await call_next(request)
     execute = executor or (lambda ident, approve: execute_approval(cfg, ident, approve))
 
     @app.get("/", response_class=HTMLResponse)
@@ -145,16 +158,31 @@ def serve(cfg: RunConfig, kill: KillSwitch, port: int = 8765) -> None:
                 log_level="warning")
 
 
-def serve_in_thread(cfg: RunConfig, kill: KillSwitch, port: int = 8765) -> str:
+def _port_free(port: int) -> bool:
+    with socket.socket() as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def serve_in_thread(cfg: RunConfig, kill: KillSwitch, port: int = 8765) -> str | None:
+    """Start the dashboard in a daemon thread. If the port is taken, try the next ones. None if it cannot start."""
     import uvicorn
 
-    config = uvicorn.Config(create_app(cfg, kill, Approvals(cfg.approvals_path)), host="127.0.0.1", port=port,
-                            log_level="warning")
-    server = uvicorn.Server(config)
-    server.install_signal_handlers = lambda: None  # keep Ctrl+C for the kill switch
-    threading.Thread(target=server.run, daemon=True, name="dashboard").start()
-    for _ in range(50):
+    for candidate in range(port, port + 20):
+        if not _port_free(candidate):
+            continue
+        config = uvicorn.Config(create_app(cfg, kill, Approvals(cfg.approvals_path)), host="127.0.0.1",
+                                port=candidate, log_level="warning")
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, daemon=True, name="dashboard")
+        thread.start()
+        for _ in range(50):
+            if server.started or not thread.is_alive():
+                break
+            time.sleep(0.1)
         if server.started:
-            break
-        time.sleep(0.1)
-    return f"http://127.0.0.1:{port}"
+            return f"http://127.0.0.1:{candidate}"
+    return None

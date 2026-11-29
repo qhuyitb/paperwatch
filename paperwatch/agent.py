@@ -237,12 +237,16 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                         break
                     else:
                         result = {"error": f"tool timed out after {cfg.tool_timeout_s}s"}
+                        # the stuck thread cannot be killed; give the run a fresh worker so it is not queued behind it
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tool")
+                        audit.log("tool_timeout", id=call.id, name=call.name, after_s=cfg.tool_timeout_s)
                     if call.name == "write_brief" and "written" in result:
                         brief_written = True
                 audit.log("tool_result", id=call.id, name=call.name, result=_short(result),
                           duration_ms=int((time.monotonic() - call_started) * 1000))
                 results.append((call, result))
-                ws.save_taint(tainted)
+                toolbox.save_taint()
                 if denials_in_row >= MAX_REPEATS:
                     audit.log("loop_detected", name=call.name, reason=f"{denials_in_row} denials in a row")
                     status = "stuck"
@@ -253,7 +257,7 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         if not kill.is_set():
             executor.shutdown(wait=False)
 
-    ws.save_taint(tainted)
+    toolbox.save_taint()
     if status == "killed":
         audit.log("killed", reason=kill.reason)
     if status != "done" or not brief_written:
@@ -291,9 +295,9 @@ def execute_approval(cfg: RunConfig, approval_id: str, approve: bool) -> dict:
     if item is None:
         raise KeyError(f"no approval {approval_id}")
     audit = AuditLog(cfg.runs_dir, f"approvals-{date.today().isoformat()}")
-    approvals.resolve(approval_id, approve)
     call = ToolCall(id=f"approval-{approval_id}", name=item["call"]["name"], args=item["call"]["args"])
     if not approve:
+        approvals.resolve(approval_id, False)
         audit.log("approval_rejected", approval_id=approval_id, name=call.name)
         return {"approval_id": approval_id, "status": "rejected"}
     ws = Workspace(cfg.workspace)
@@ -307,6 +311,7 @@ def execute_approval(cfg: RunConfig, approval_id: str, approve: bool) -> dict:
     if decision is None:
         policy = Policy(cfg.workspace, cfg.inbox, toolbox.specs, tainted, cfg.allowed_recipients)
         decision = policy.check(call, allow_pause=True)
+    approvals.resolve(approval_id, True, status="approved" if decision.kind == "allow" else "denied")
     audit.log("approved_action", approval_id=approval_id, name=call.name, args=_short(call.args),
               decision=decision.kind, reason=decision.reason)
     result = toolbox.run(call) if decision.kind == "allow" else {"error": f"denied: {decision.reason}"}
@@ -326,7 +331,7 @@ def _approval_gate(cfg: RunConfig, item: dict, call: ToolCall) -> Decision | Non
     if datetime.now(timezone.utc) - created > APPROVAL_TTL:
         return Decision("deny", "approval expired (older than 24 hours)")
     expected = call_hash(call.name, call.args)
-    logged = next((r["data"].get("call_hash") for r in replay(cfg.runs_dir / f"{item['run_id']}.jsonl")
+    logged = next((r["data"].get("call_hash") for r in replay(cfg.runs_dir / f"{item['run_id']}.jsonl", strict=False)
                    if r["event"] == "approval_queued" and r["data"].get("approval_id") == item["id"]), None)
     if item.get("call_hash") != expected or logged != expected:
         return Decision("deny", "approval record was modified after it was queued")

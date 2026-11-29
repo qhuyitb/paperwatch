@@ -62,7 +62,7 @@ def cmd_run(args) -> int:
     if args.dashboard:
         from .dashboard import serve_in_thread
         url = serve_in_thread(cfg, kill, port=args.port)
-        print(f"dashboard: {url}")
+        print(f"dashboard: {url}" if url else "dashboard could not start (no free port); continuing without it")
     summary = run(cfg, llm, audit=audit, kill=kill)
     if summary["status"] == "refused":
         print("status: refused (kill switch is set). Run `paperwatch resume` to allow runs again.")
@@ -101,7 +101,8 @@ def cmd_watch(args) -> int:
     signal.signal(signal.SIGINT, lambda *_: kill.trip("Ctrl+C"))
     if args.dashboard:
         from .dashboard import serve_in_thread
-        print(f"dashboard: {serve_in_thread(cfg, kill, port=args.port)}")
+        url = serve_in_thread(cfg, kill, port=args.port)
+        print(f"dashboard: {url}" if url else "dashboard could not start (no free port); continuing without it")
     print(f"watching {cfg.inbox} every {args.every}. Stop with Ctrl+C, the dashboard KILL button or `paperwatch kill`.")
     results = watch(cfg, lambda: make_llm(cfg), every, max_runs=args.max_runs, kill=kill)
     if kill.is_set() and not results:
@@ -115,7 +116,11 @@ def cmd_watch(args) -> int:
 def cmd_demo(args) -> int:
     from .demo import run_demo
 
-    code = run_demo(mock=True if args.mock else None, open_browser=not args.no_browser, port=args.port)
+    try:
+        code = run_demo(mock=True if args.mock else None, open_browser=not args.no_browser, port=args.port)
+    except KeyboardInterrupt:
+        print("\ndemo stopped")
+        code = 130
     sys.stdout.flush()
     os._exit(code)
 

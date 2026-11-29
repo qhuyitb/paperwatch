@@ -21,7 +21,7 @@ def setup(tmp_path):
     calls = []
     app = create_app(cfg, kill, Approvals(cfg.approvals_path),
                      executor=lambda ident, approve: calls.append((ident, approve)) or {"ok": True})
-    return cfg, kill, TestClient(app), calls
+    return cfg, kill, TestClient(app, base_url="http://127.0.0.1:8765"), calls
 
 
 def test_index_served(setup):
