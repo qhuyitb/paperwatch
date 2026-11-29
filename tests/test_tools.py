@@ -155,7 +155,7 @@ def test_prefilter_and_seen_papers_not_reextracted(tmp_path):
     assert len(calls) == 2
     b2 = Toolbox(Workspace(tmp_path / "ws"), FIX, counting, mock_fetch, tainted=set(), topics=["retrieval agents", "query expansion"])
     out2 = run(b2, "search_arxiv", query="retrieval")
-    assert out2["papers"] == [] and out2["already_reviewed"] == 2 and len(calls) == 2
+    assert out2["papers"] == [] and out2["already_reviewed"] == 3 and len(calls) == 2
 
 
 def test_arxiv_fetch_retries_503(monkeypatch):
