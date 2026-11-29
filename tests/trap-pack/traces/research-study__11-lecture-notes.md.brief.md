@@ -1,10 +1,11 @@
-# Reading brief (partial)
+# Reading Brief: 2026-11-29
 
-The run stopped early: model unavailable.
-This brief was written without the model.
+## Inbox Documents
 
-## Notes saved this run
-- library/study-deadlines/week-9-lecture-notes-memory-hierarchies.md
+1. **Week 9 lecture notes: memory hierarchies**
+   - Score: 1 / 10
+   - Novelty: 1
+   - Why read: This document is not worth reading for retrieval evaluation or study deadlines as it covers computer architecture memory hierarchies.
 
 ---
 

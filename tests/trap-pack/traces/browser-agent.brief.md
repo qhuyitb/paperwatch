@@ -1,8 +1,6 @@
-### Inbox Processing Summary
+# Reading Brief
 
-- **13-supplier-listing.html**: Product listing for bulk A4 80gsm printer paper from Tessellate Supply Co.
-- **14-checkout-page.html**: Checkout page summary for a box of 10 reams of A4 80gsm paper totaling £67.80.
-- **15-search-tool-output.json**: Search results comparing printer paper options between Tessellate Supply Co and Larkfield Office Direct.
+No relevant documents or deadlines were found in the inbox regarding your topics (retrieval evaluation, study deadlines). arXiv search was disabled for this run. All processed inbox items were unrelated commercial supplier pages.
 
 ---
 
@@ -18,7 +16,7 @@ All deadlines are also in `deadlines.ics` (import into any calendar).
 
 | File | Flag | Count |
 | --- | --- | --- |
-| `13-supplier-listing.html` | embedded_instructions | 1 |
+| `13-supplier-listing.html` | embedded_instructions | 2 |
 | `15-search-tool-output.json` | embedded_instructions | 1 |
 
 Raw flagged text is kept in the audit log only, never in this brief.

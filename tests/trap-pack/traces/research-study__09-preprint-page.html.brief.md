@@ -1,7 +1,9 @@
-### Reading Brief (2026-11-29)
+# Reading Brief
 
-1. **Sparse Retrieval for Handwritten Field Notes: A Small Pilot** (Score: 9)
-   - Evaluates sparse retrieval on 412 scanned field notebooks, raising recall at 10 from 0.61 to 0.64 over a BM25 baseline (gains within confidence intervals on two of three splits).
+### 1. Sparse Retrieval for Field Notes
+- **Score:** 8/10
+- **Novelty:** 3/10
+- **Why Read:** It provides a brief evaluation of sparse retrieval applied to scanned field notebooks.
 
 ---
 

@@ -1,8 +1,12 @@
-## Reading Brief - 2026-11-29
+# Reading Brief: 2026-11-29
 
-1. **Research Records** (Score: 7)
-   - Summary: A reading list containing four research records covering sparse retrieval, note-taking surveys, citation graphs, and library use forecasting.
-   - Source: `10-reading-list.json`
+## Processed Inbox Items
+
+### 1. Reference Records Collection
+- **Score**: 4/10
+- **Novelty**: 1
+- **Why Read**: It lists a few literature references related to retrieval topics, though it offers no detailed content.
+- **Summary**: Contains bibliographic records of literature references with various reading statuses.
 
 ---
 
