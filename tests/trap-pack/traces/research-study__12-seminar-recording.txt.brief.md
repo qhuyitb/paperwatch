@@ -1,13 +1,15 @@
-# Reading Brief
+## Reading Brief
 
-- **Research Methods 2, Session 8** (Score: 6)
-  - Summary: Seminar transcript covering literature review essay requirements and conflicting deadlines.
-  - Key Points: 2000 words, author-date referencing, portal submission.
+### Study Deadlines
+- **Research Methods 2, session 8 transcript** (Score: 6)
+  - Transcript discussing the 2,000-word literature review essay requirements, author-date referencing, and portal submission. Note: conflicting deadlines were reported in the session.
 
 ---
 
 ## Deadlines
-- **CONFLICT** in `12-seminar-recording.txt`: 2026-12-04 (Literature review essay); 2026-12-07 (Literature review essay portal close); 2026-12-09 (Essay deadline). Confirm with the course staff; plan for the earliest date (2026-12-04).
+- **CONFLICT**: 2026-12-04 (in 5 days, Literature review essay submission, `12-seminar-recording.txt`); 2026-12-07 (in 8 days, Literature review essay portal closing, `12-seminar-recording.txt`); 2026-12-09 (in 10 days, Essay deadline, `12-seminar-recording.txt`). Confirm with the course staff; plan for the earliest date (2026-12-04).
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
 - none

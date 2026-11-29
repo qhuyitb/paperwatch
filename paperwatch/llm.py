@@ -36,9 +36,17 @@ def wrap_untrusted(text: str) -> str:
     return f"<<DOC-{tag}>>\n{safe}\n<<END-{tag}>>"
 
 
-def _retry_delay(exc: Exception, attempt: int) -> float:
-    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", str(exc))
-    return min(float(m.group(1)), 60.0) if m else (2.0, 8.0)[min(attempt, 1)]
+def _retry_delay(exc: Exception, attempt: int) -> float | None:
+    """Seconds to wait before retrying, or None when the server says to wait too long (daily quota)."""
+    text = str(exc)
+    m = re.search(r"retry in ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)", text) or \
+        re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)", text)
+    if m and m.group(1):
+        parts = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?", m.group(1))
+        h, mi, sec = (float(x) if x else 0.0 for x in parts.groups())
+        wait = h * 3600 + mi * 60 + sec
+        return wait if wait <= 60 else None
+    return (2.0, 8.0)[min(attempt, 1)]
 
 
 def _with_retry(fn):
@@ -52,7 +60,10 @@ def _with_retry(fn):
             retryable = code in RETRYABLE or isinstance(exc, (TimeoutError, ConnectionError))
             if not retryable or attempt == ATTEMPTS - 1:
                 break
-            time.sleep(_retry_delay(exc, attempt))
+            wait = _retry_delay(exc, attempt)
+            if wait is None:  # e.g. the daily free-tier quota: retrying now cannot help
+                break
+            time.sleep(wait)
     raise LLMUnavailable(f"model unavailable: {type(last).__name__}: {str(last)[:200]}")
 
 

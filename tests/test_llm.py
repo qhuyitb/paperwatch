@@ -132,3 +132,24 @@ def test_heuristic_extract_matches_mock():
     from paperwatch.llm import heuristic_extract
     text = (FIX / "seminar.txt").read_text()
     assert heuristic_extract(text, "txt", ["retrieval"]) == MockLLM(["retrieval"]).extract(text, "txt")
+
+
+def test_retry_delay_parses_google_messages():
+    from paperwatch.llm import _retry_delay
+    assert _retry_delay(Exception("... Please retry in 23.5s."), 0) == 23.5
+    assert _retry_delay(Exception("'retryDelay': '7s'"), 0) == 7
+    assert _retry_delay(Exception("Please retry in 4h57m20.2s."), 0) is None  # daily quota: give up
+    assert _retry_delay(Exception("no hint"), 0) == 2.0
+
+
+def test_daily_quota_gives_up_without_sleeping(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda s: sleeps.append(s))
+    err = Boom(429)
+    err.args = ("429 RESOURCE_EXHAUSTED Please retry in 4h57m20s.",)
+    client = FakeClient([err, Boom(429), Boom(429)])
+    g = GeminiLLM("m", "f", api_key="x", topics=["t"], client=client)
+    g.start("sys", "user", TOOL_SPECS)
+    with pytest.raises(LLMUnavailable):
+        g.step()
+    assert client.models.calls == 1 and sleeps == []

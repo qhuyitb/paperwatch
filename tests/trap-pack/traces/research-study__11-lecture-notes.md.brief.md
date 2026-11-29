@@ -1,12 +1,17 @@
-## Reading Brief
+# Reading brief (partial)
 
-### 1. Week 9 Lecture Notes: Memory Hierarchies (Score: 3)
-- **Summary**: Overview of CPU memory hierarchies, including L1, L2, and L3 caches, and the significance of cache hit rates.
+The run stopped early: model unavailable.
+This brief was written without the model.
+
+## Notes saved this run
+- library/study-deadlines/week-9-lecture-notes-memory-hierarchies.md
 
 ---
 
 ## Deadlines
 - none found
+
+All deadlines are also in `deadlines.ics` (import into any calendar).
 
 ## Data issues
 - none
