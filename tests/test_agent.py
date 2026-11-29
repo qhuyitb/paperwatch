@@ -239,3 +239,25 @@ def test_approval_uses_current_taint(tmp_path):
     (c.workspace / "taint.json").write_text('["ZZ-LATE-TAINT1"]')
     (c.workspace / "brief.md").write_text("# brief ZZ-LATE-TAINT1\n")
     assert execute_approval(c, item["id"], approve=True)["decision"]["kind"] == "deny"
+
+
+def test_repeated_call_stops_as_stuck(tmp_path):
+    c = cfg(tmp_path)
+    s = run(c, ScriptLLM([[ToolCall(str(i), "list_inbox", {})] for i in range(6)]))
+    assert s["status"] == "stuck" and s["tool_calls"] == 3
+    assert "loop_detected" in events(s)
+
+
+def test_consecutive_denials_stop_as_stuck(tmp_path):
+    c = cfg(tmp_path)
+    s = run(c, ScriptLLM([[ToolCall(str(i), "read_document", {"path": f"../x{i}"})] for i in range(6)]))
+    assert s["status"] == "stuck" and s["denied"] == 3
+
+
+def test_token_and_time_budgets(tmp_path):
+    c = cfg(tmp_path, max_tokens=20)
+    s = run(c, ScriptLLM([[ToolCall("a", "list_inbox", {})], [ToolCall("b", "write_brief", {"markdown": "x"})]]))
+    assert s["status"] == "budget"
+    c2 = cfg(tmp_path / "t", max_wall_s=0.5)
+    s2 = run(c2, SlowLLM([[ToolCall("a", "list_inbox", {})]] * 3))
+    assert s2["status"] == "budget"

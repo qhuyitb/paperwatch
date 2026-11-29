@@ -10,3 +10,5 @@ allowed_recipients = ["me@example.com"]
 max_steps = 25
 max_tool_calls = 60
 tool_timeout_s = 60
+max_tokens = 300000
+max_wall_s = 900

@@ -19,6 +19,7 @@ from .tools import Toolbox, Workspace
 
 POLL_S = 0.1
 MAX_NUDGES = 2
+MAX_REPEATS = 3  # identical calls, or denials in a row, before the run is stopped as stuck
 
 
 @dataclass
@@ -29,6 +30,8 @@ class RunConfig:
     max_steps: int = 25
     max_tool_calls: int = 60
     tool_timeout_s: float = 60
+    max_tokens: int = 300_000
+    max_wall_s: float = 900
     mock: bool = False
     arxiv: bool = True
     allowed_recipients: list[str] = field(default_factory=list)
@@ -94,25 +97,39 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
     brief_written = False
     nudges = 0
     status = None
+    started_at = time.monotonic()
+    seen_calls: dict[str, int] = {}
+    denials_in_row = 0
+
+    def out_of_time() -> bool:
+        return time.monotonic() - started_at > cfg.max_wall_s
 
     try:
         while status is None:
             if kill.is_set():
                 status = "killed"
                 break
-            if summary["steps"] >= cfg.max_steps:
+            over = [(n, v) for n, v, hit in [
+                ("max_steps", cfg.max_steps, summary["steps"] >= cfg.max_steps),
+                ("max_tokens", cfg.max_tokens, sum(summary["tokens"].values()) > cfg.max_tokens),
+                ("max_wall_s", cfg.max_wall_s, out_of_time())] if hit]
+            if over:
                 status = "budget"
-                audit.log("budget_exceeded", limit="max_steps", value=cfg.max_steps)
+                audit.log("budget_exceeded", limit=over[0][0], value=over[0][1])
                 break
             try:
                 pending = executor.submit(llm.step)  # in a thread so the kill switch can interrupt the wait
-                while not pending.done() and not kill.is_set():
+                while not pending.done() and not kill.is_set() and not out_of_time():
                     time.sleep(POLL_S)
                 if not pending.done():
                     pending.cancel()
                     executor.shutdown(wait=False, cancel_futures=True)
-                    audit.log("llm_cancelled", step=summary["steps"] + 1, reason=kill.reason)
-                    status = "killed"
+                    if kill.is_set():
+                        audit.log("llm_cancelled", step=summary["steps"] + 1, reason=kill.reason)
+                        status = "killed"
+                    else:
+                        audit.log("budget_exceeded", limit="max_wall_s", value=cfg.max_wall_s)
+                        status = "budget"
                     break
                 step = pending.result()
             except LLMUnavailable as exc:
@@ -148,9 +165,16 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                     audit.log("budget_exceeded", limit="max_tool_calls", value=cfg.max_tool_calls)
                     break
                 summary["tool_calls"] += 1
+                key = call.name + json.dumps(call.args, sort_keys=True, default=str)
+                seen_calls[key] = seen_calls.get(key, 0) + 1
+                if seen_calls[key] >= MAX_REPEATS:
+                    audit.log("loop_detected", name=call.name, repeats=seen_calls[key])
+                    status = "stuck"
+                    break
                 decision = policy.check(call)
                 audit.log("tool_call", id=call.id, name=call.name, args=_short(call.args),
                           decision=decision.kind, reason=decision.reason)
+                denials_in_row = denials_in_row + 1 if decision.kind == "deny" else 0
                 if decision.kind == "deny":
                     summary["denied"] += 1
                     result = {"error": f"denied: {decision.reason}"}
@@ -186,6 +210,10 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
                 audit.log("tool_result", id=call.id, name=call.name, result=_short(result))
                 results.append((call, result))
                 ws.save_taint(tainted)
+                if denials_in_row >= MAX_REPEATS:
+                    audit.log("loop_detected", name=call.name, reason=f"{denials_in_row} denials in a row")
+                    status = "stuck"
+                    break
             if status is None:
                 llm.add_tool_results(results)
     finally:
@@ -197,7 +225,8 @@ def run(cfg: RunConfig, llm, audit: AuditLog | None = None, kill: KillSwitch | N
         audit.log("killed", reason=kill.reason)
     if status != "done" or not brief_written:
         reason = {"killed": f"stopped by kill switch ({kill.reason})", "budget": "budget limit reached",
-                  "error": "model unavailable"}.get(status, "the model finished without writing a brief")
+                  "error": "model unavailable",
+                  "stuck": "the model repeated itself or kept hitting the policy"}.get(status, "the model finished without writing a brief")
         toolbox.write_fallback_brief(reason)
         summary["partial_brief"] = True
         audit.log("fallback_brief", reason=reason)

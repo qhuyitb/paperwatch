@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from .agent import RunConfig
 
 DEFAULTS = {"topics": ["LLM agents", "information retrieval"], "inbox": "inbox", "workspace": "workspace"}
-LIMIT_KEYS = ("max_steps", "max_tool_calls", "tool_timeout_s")
+LIMIT_KEYS = ("max_steps", "max_tool_calls", "tool_timeout_s", "max_tokens", "max_wall_s")
 
 
 class ConfigError(Exception):
